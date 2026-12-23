@@ -445,6 +445,8 @@ var setKey = (o, k, v) => {
   }
 };
 var STRIDE = 97;
+var MANY_HOLES = 100;
+var isHole = (v, i) => v[i] === undefined && !hasOwn(v, i);
 var ownIndexes = (v, from) => {
   const len = v.length;
   const found = [];
@@ -455,17 +457,19 @@ var ownIndexes = (v, from) => {
   }
   return found;
 };
-var mapItems = (data, fn) => {
-  const len = data.length;
-  let i = 0;
-  while (i < len && (data[i] !== undefined || hasOwn(data, i)))
-    i++;
-  if (i === len)
-    return data.map(fn);
+var hasManyHoles = (v) => {
+  const len = v.length;
+  let holes = 0;
+  for (let i = 0;i < len; i++)
+    if (v[i] === undefined && isHole(v, i) && ++holes > MANY_HOLES)
+      return true;
+  return false;
+};
+var mapSparse = (data, fn) => {
   const out = [];
-  out.length = len;
-  for (const k of ownIndexes(data, 0))
-    out[k] = fn(data[k], k);
+  out.length = data.length;
+  for (const i of ownIndexes(data, 0))
+    out[i] = fn(data[i], i);
   return out;
 };
 var ENFORCED_KEYWORDS = new Set([
@@ -730,23 +734,25 @@ function validateResolved(val, schema, opts, sharedScope) {
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE);
         let own;
         let end = len;
+        let holes = 0;
         for (let i = 0;i < end; i += step) {
           const idx = own ? own[i] : step > 1 && i > len - 1 - step ? len - 1 : i;
           const item = v[idx];
+          if (item === undefined && step === 1 && !own && isHole(v, idx) && ++holes > 1) {
+            if (holes > MANY_HOLES) {
+              own = ownIndexes(v, idx + 1);
+              end = own.length;
+              i = -1;
+            }
+            continue;
+          }
           path.push(idx);
           const ok = walk(item, s.items);
           path.pop();
           if (!ok)
             return false;
-          if (own)
-            continue;
-          if (idx === len - 1)
+          if (!own && idx === len - 1)
             break;
-          if (item === undefined && step === 1 && !hasOwn(v, idx)) {
-            own = ownIndexes(v, idx + 1);
-            end = own.length;
-            i = -1;
-          }
         }
       }
     }
@@ -805,50 +811,24 @@ function filter(data, builderOrSchema, opts) {
   }
   return filtered;
 }
-var MAX_MERGES = 1e5;
-var MERGED = Symbol("merged");
-var filterChild = (v, key, schema, fullScan, trials, spot) => {
-  if (v === null || typeof v !== "object")
-    return v;
-  let at;
-  if (spot) {
-    spot.inner ??= new Map;
-    at = spot.inner.get(key);
-    if (!at)
-      spot.inner.set(key, at = {});
-  }
-  return filterData(v, schema, fullScan, trials, at);
-};
-function filterData(data, schema, fullScan, trials, spot) {
-  if (data === null || typeof data !== "object")
+function filterData(data, schema, fullScan, trials) {
+  if (data === null || data === undefined) {
     return data;
+  }
   if (schema === null || typeof schema !== "object")
     return data;
   if (schema instanceof Prune)
     return schema.sides.reduce((d, side) => pruneForbidden(d, side), data);
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
-    const known = spot?.done?.get(schema);
-    if (known) {
-      if (known.refused !== undefined)
-        trials.refused = known.refused;
-      return known.value;
-    }
-    const at = spot ?? {};
-    if (schema[MERGED] && (at.merges = (at.merges ?? 0) + 1) > MAX_MERGES) {
-      throw new Error(`nested unions need over ${MAX_MERGES} combinations of branches at one value`);
-    }
     const { anyOf, oneOf, ...siblings } = schema;
     const rest = Object.keys(siblings).length ? siblings : null;
-    const chosen = {};
-    const value = Array.isArray(oneOf) ? filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, chosen, at) : filterAnyOf(data, anyOf, rest, fullScan, chosen, at);
-    if (chosen.refused !== undefined)
-      trials.refused = chosen.refused;
-    if (spot)
-      (spot.done ??= new Map).set(schema, { value, refused: chosen.refused });
-    return value;
+    if (Array.isArray(oneOf)) {
+      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials);
+    }
+    return filterAnyOf(data, anyOf, rest, fullScan, trials);
   }
   const t = schema.type;
-  const asObject = (t === "object" || !t && objectKeywordsPresent(schema)) && !Array.isArray(data);
+  const asObject = (t === "object" || !t && objectKeywordsPresent(schema)) && typeof data === "object" && !Array.isArray(data);
   const asArray = (t === "array" || !t && arrayKeywordsPresent(schema)) && Array.isArray(data);
   if (asObject && !schema.properties && schema.additionalProperties === false) {
     return {};
@@ -859,7 +839,7 @@ function filterData(data, schema, fullScan, trials, spot) {
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterChild(data[key], key, schema.properties[key], fullScan, trials, spot));
+          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials));
         }
       }
     }
@@ -867,7 +847,7 @@ function filterData(data, schema, fullScan, trials, spot) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key))
           continue;
-        setKey(result, key, filterChild(data[key], key, apSchema, fullScan, trials, spot));
+        setKey(result, key, filterData(data[key], apSchema, fullScan, trials));
       }
     }
     return result;
@@ -875,9 +855,10 @@ function filterData(data, schema, fullScan, trials, spot) {
   if (asArray) {
     if (schema.items) {
       if (Array.isArray(schema.items)) {
-        return data.slice(0, schema.items.length).map((item, i) => filterChild(item, i, schema.items[i], fullScan, trials, spot));
+        return data.slice(0, schema.items.length).map((item, i) => filterData(item, schema.items[i], fullScan, trials));
       } else {
-        return mapItems(data, (item, i) => filterChild(item, i, schema.items, fullScan, trials, spot));
+        const strip = (item) => filterData(item, schema.items, fullScan, trials);
+        return hasManyHoles(data) ? mapSparse(data, strip) : data.map(strip);
       }
     }
     return data;
@@ -898,7 +879,8 @@ function pruneForbidden(data, schema) {
     const items = schema.items;
     if (items === null || typeof items !== "object")
       return data;
-    return mapItems(data, (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items));
+    const prune = (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items);
+    return hasManyHoles(data) ? mapSparse(data, prune) : data.map(prune);
   }
   const props = schema.properties && typeof schema.properties === "object" ? schema.properties : null;
   const ap = schema.additionalProperties;
@@ -921,7 +903,7 @@ function stripSchema(rest, branch) {
   const hasUnion = (x) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf);
   if (hasUnion(rest) && hasUnion(branch))
     return new Prune([rest, branch]);
-  const out = { ...rest, ...branch, [MERGED]: true };
+  const out = { ...rest, ...branch };
   if (rest.properties || branch.properties) {
     const props = { ...rest.properties, ...branch.properties };
     if (rest.properties && branch.properties) {
@@ -961,10 +943,10 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
     return false;
   }
 };
-function filterAnyOf(data, branches, rest, fullScan, trials, spot) {
+function filterAnyOf(data, branches, rest, fullScan, trials) {
   for (const sub of branches) {
     const trial = {};
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, spot);
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
     if (!fitsBoth(candidate, rest, sub, fullScan, trial))
       continue;
     if (trial.refused !== undefined)
@@ -973,7 +955,7 @@ function filterAnyOf(data, branches, rest, fullScan, trials, spot) {
   }
   return pruneForbidden(data, rest);
 }
-function filterOneOf(data, branches, rest, fullScan, trials, spot) {
+function filterOneOf(data, branches, rest, fullScan, trials) {
   const origMatches = [];
   const unstripped = {};
   for (const sub of branches) {
@@ -985,7 +967,7 @@ function filterOneOf(data, branches, rest, fullScan, trials, spot) {
   if (unstripped.refused !== undefined)
     origMatches.length = 0;
   if (origMatches.length === 1)
-    return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials, spot);
+    return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials);
   if (origMatches.length > 1)
     return data;
   const size = (x) => {
@@ -1002,7 +984,7 @@ function filterOneOf(data, branches, rest, fullScan, trials, spot) {
   let tie = false;
   for (const sub of branches) {
     const trial = {};
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, spot);
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
     if (!fitsBoth(candidate, rest, sub, fullScan, trial))
       continue;
     if (trial.refused !== undefined) {

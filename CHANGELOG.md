@@ -7,44 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [1.16.1] — 2026-12-24
 
-Two inputs could hang the thread. Neither let bad data through. Nothing to
-migrate.
+A small message could hang the thread. It never let bad data through. Nothing
+to migrate.
 
 ### Fixed
 
-- **`filter` no longer takes exponential time on nested unions** (board #5826).
-  Affected: 1.13.0–1.16.0. A union inside a key that another union's siblings
-  declare was filtered again for every branch, at every level: a 2 KB schema
-  nested 24 deep took 6 seconds. It now takes about a millisecond.
-  - Where a union's siblings *and* its branches declare the same key, every
-    combination of branches is a different schema. If one value needs more than
-    100,000 of them, `filter` now returns an `Error` that says so, within about
-    half a second. That takes 18 levels with two branches per union, or 7 with
-    ten; those inputs took 0.3 to 5.5 seconds before, multiplying with each
-    level more.
-  - `validate` was never affected.
 - **A sparse array costs what it holds, not what its `length` claims** (board
   #5834). An array of length 4,294,967,295 with nothing in it is a few bytes by
   `postMessage`, and checking it took about 3 minutes if the item schema
-  accepts `undefined`. It now takes under a millisecond, in `validate`,
-  `filter`, `agentContract` and `contractValidator`. Affected: `validate` and
-  `filter` by default in 1.16.0, `filter` and `{ strict: true }` in earlier
-  releases, and the gates in every release that has them. JSON can't carry such
-  an array.
-- `filter` returns a string, number or other primitive without trying union
-  branches on it, since there is nothing to strip. An array of 2,000 values
-  under an `anyOf` is filtered about twice as fast.
+  accepts `undefined`. It now takes about a millisecond in `validate`, `filter`,
+  `agentContract` and `contractValidator`, and a bad item at the far end is
+  still found.
+  - Affected: `validate` in 1.16.0, and in earlier releases with
+    `{ strict: true }`. `filter` and the gates in every earlier release. JSON
+    can't carry such an array.
+  - An ordinary array costs `filter` about 10 ms more per million items.
+  - `inferSchema` still counts through a sparse sample.
 
 ### Docs
 
 - **Give a node with a `$predicate` a `type`.** On its own, a `$predicate`
   accepts `null` and `undefined` without being asked. That is not new, but the
   README didn't say it (board #5864, asked by tjs-lang).
+- The README says why `maxItems` still matters for data from structured clone:
+  one object can appear many times in a small message, and is checked each time.
 
 ### Size
 
-The whole bundle is 11251 B gzipped (+373 B), nearly all of it the bookkeeping
-for nested unions in `filter`. Imports without `filter` are up by about 115 B.
+The whole bundle is 11094 B gzipped (+216 B), and `validate` alone is
+4596 B (+122 B). All of it is the sparse-array handling.
 
 ## [1.16.0] — 2026-12-23
 

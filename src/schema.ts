@@ -746,10 +746,16 @@ const setKey = (o: any, k: string, v: any) => {
 
 const STRIDE = 97
 
-// The indexes an array really holds, from `from` up. An array can claim a
-// length of 4 billion and hold nothing (a few bytes by structured clone), so
-// past its first hole it is read by key instead of counted through. Own
-// properties, non-enumerable ones included, as for objects.
+// An array can claim a length of 4 billion and hold nothing (a few bytes by
+// structured clone). Past this many holes it is read by key, not counted
+// through. Not at the first one: listing the keys of a nearly full array costs
+// several times what checking it does.
+const MANY_HOLES = 100
+
+const isHole = (v: any[], i: number): boolean => v[i] === undefined && !hasOwn(v, i as any)
+
+// The indexes an array really holds, from `from` up. Own properties,
+// non-enumerable ones included, as for objects.
 const ownIndexes = (v: any[], from: number): number[] => {
   const len = v.length
   const found: number[] = []
@@ -760,15 +766,18 @@ const ownIndexes = (v: any[], from: number): number[] => {
   return found
 }
 
-// `data.map(fn)`, holes kept, without counting through them
-const mapItems = (data: any[], fn: (item: any, i: number) => any): any[] => {
-  const len = data.length
-  let i = 0
-  while (i < len && (data[i] !== undefined || hasOwn(data, i as any))) i++
-  if (i === len) return data.map(fn)
+const hasManyHoles = (v: any[]): boolean => {
+  const len = v.length
+  let holes = 0
+  for (let i = 0; i < len; i++) if (v[i] === undefined && isHole(v, i) && ++holes > MANY_HOLES) return true
+  return false
+}
+
+// `data.map(fn)`, holes kept, for an array with many of them
+const mapSparse = (data: any[], fn: (item: any, i: number) => any): any[] => {
   const out: any[] = []
-  out.length = len
-  for (const k of ownIndexes(data, 0)) out[k] = fn(data[k], k)
+  out.length = data.length
+  for (const i of ownIndexes(data, 0)) out[i] = fn(data[i], i)
   return out
 }
 
@@ -1147,22 +1156,25 @@ export function validateResolved(
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE)
         let own: number[] | undefined
         let end = len
+        let holes = 0
         for (let i = 0; i < end; i += step) {
           const idx = own ? own[i]! : step > 1 && i > len - 1 - step ? len - 1 : i
           const item = v[idx]
+          // The schema alone settles `undefined`, so once one hole has passed,
+          // every hole does: skip the rest, by key if there are many.
+          if (item === undefined && step === 1 && !own && isHole(v, idx) && ++holes > 1) {
+            if (holes > MANY_HOLES) {
+              own = ownIndexes(v, idx + 1)
+              end = own.length
+              i = -1
+            }
+            continue
+          }
           path.push(idx)
           const ok = walk(item, s.items)
           path.pop()
           if (!ok) return false
-          if (own) continue
-          if (idx === len - 1) break
-          // One hole passed, so every hole does: `undefined` is settled by the
-          // schema alone. From here, only what the array really holds.
-          if (item === undefined && step === 1 && !hasOwn(v, idx as any)) {
-            own = ownIndexes(v, idx + 1)
-            end = own.length
-            i = -1
-          }
+          if (!own && idx === len - 1) break
         }
       }
     }
@@ -1271,46 +1283,12 @@ export function filter(
   return filtered
 }
 
-/**
- * A place in the data, once filter is inside a union. Every branch is stripped
- * together with the union's siblings, so a union further in would be filtered
- * again for each branch out here: double the work per level, 6 s for a 2 KB
- * schema (board #5826). `done` keeps the first answer, by schema node.
- *
- * By place, not by data object: one object that sits in two places still comes
- * back as two copies.
- */
-interface Spot {
-  done?: Map<any, { value: any; refused?: string }>
-  inner?: Map<string | number, Spot>
-  merges?: number
-}
-
-// Where a union's siblings and its branches declare the SAME key, each path
-// through the branches makes a schema of its own, and there is no answer to
-// reuse. Past this many for one value, filter returns an Error. Nodes of the
-// caller's own schema don't count: `done` bounds them by the schema's size.
-const MAX_MERGES = 100_000
-const MERGED = Symbol('merged')
-
-// A primitive has nothing to strip, so it never needs a union tried or a Spot
-const filterChild = (
-  v: any, key: string | number, schema: any, fullScan: boolean, trials: PredicateScope, spot?: Spot
-): any => {
-  if (v === null || typeof v !== 'object') return v
-  let at: Spot | undefined
-  if (spot) {
-    spot.inner ??= new Map()
-    at = spot.inner.get(key)
-    if (!at) spot.inner.set(key, (at = {}))
-  }
-  return filterData(v, schema, fullScan, trials, at)
-}
-
 // `trials` learns that a union branch was chosen, here or further in, whose
 // $predicate the evaluator did not judge
-function filterData(data: any, schema: any, fullScan: boolean, trials: PredicateScope, spot?: Spot): any {
-  if (data === null || typeof data !== 'object') return data
+function filterData(data: any, schema: any, fullScan: boolean, trials: PredicateScope): any {
+  if (data === null || data === undefined) {
+    return data
+  }
   // boolean schemas strip nothing (validation decides), and a malformed
   // non-object schema (null in a branch list off the wire) must not throw —
   // filter's contract is data-or-Error
@@ -1326,15 +1304,6 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
   // siblings (a key survives if either declares it — recursively, through
   // shared properties and items) and must validate against both.
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
-    const known = spot?.done?.get(schema)
-    if (known) {
-      if (known.refused !== undefined) trials.refused = known.refused
-      return known.value
-    }
-    const at: Spot = spot ?? {}
-    if (schema[MERGED] && (at.merges = (at.merges ?? 0) + 1) > MAX_MERGES) {
-      throw new Error(`nested unions need over ${MAX_MERGES} combinations of branches at one value`)
-    }
     const { anyOf, oneOf, ...siblings } = schema
     // fast path: a bare union has no siblings to merge or re-validate, so
     // each branch is used as-is (1.12.0's per-row cost) — `null` means none
@@ -1343,20 +1312,19 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
     // strip schema keeps the anyOf, so filterData recurses into it with the
     // oneOf branch merged in. Running them in sequence let anyOf shed keys
     // only the oneOf branch declares.
-    const chosen: PredicateScope = {}
-    const value = Array.isArray(oneOf)
-      ? filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, chosen, at)
-      : filterAnyOf(data, anyOf, rest, fullScan, chosen, at)
-    if (chosen.refused !== undefined) trials.refused = chosen.refused
-    // the outermost union is asked once, so there is no one to remember it for
-    if (spot) (spot.done ??= new Map()).set(schema, { value, refused: chosen.refused })
-    return value
+    if (Array.isArray(oneOf)) {
+      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials)
+    }
+    return filterAnyOf(data, anyOf, rest, fullScan, trials)
   }
 
   const t = schema.type
   // stripping applies exactly where validation's applicators apply —
   // including typeless schemas — so the two walkers cannot drift
-  const asObject = (t === 'object' || (!t && objectKeywordsPresent(schema))) && !Array.isArray(data)
+  const asObject =
+    (t === 'object' || (!t && objectKeywordsPresent(schema))) &&
+    typeof data === 'object' &&
+    !Array.isArray(data)
   const asArray =
     (t === 'array' || (!t && arrayKeywordsPresent(schema))) &&
     Array.isArray(data)
@@ -1383,14 +1351,14 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterChild(data[key], key, schema.properties[key], fullScan, trials, spot))
+          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials))
         }
       }
     }
     if (apSchema) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key)) continue
-        setKey(result, key, filterChild(data[key], key, apSchema, fullScan, trials, spot))
+        setKey(result, key, filterData(data[key], apSchema, fullScan, trials))
       }
     }
     return result
@@ -1402,16 +1370,18 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
       if (Array.isArray(schema.items)) {
         // Tuple: filter each item with corresponding schema
         return data.slice(0, schema.items.length).map((item: any, i: number) =>
-          filterChild(item, i, schema.items[i], fullScan, trials, spot)
+          filterData(item, schema.items[i], fullScan, trials)
         )
       } else {
         // Array: filter each item with the same schema
-        return mapItems(data, (item, i) => filterChild(item, i, schema.items, fullScan, trials, spot))
+        const strip = (item: any) => filterData(item, schema.items, fullScan, trials)
+        return hasManyHoles(data) ? mapSparse(data, strip) : data.map(strip)
       }
     }
     return data
   }
 
+  // For primitives, just return the value
   return data
 }
 
@@ -1430,7 +1400,8 @@ function pruneForbidden(data: any, schema: any): any {
   if (Array.isArray(data)) {
     const items = schema.items
     if (items === null || typeof items !== 'object') return data
-    return mapItems(data, (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items))
+    const prune = (v: any, i: number) => pruneForbidden(v, Array.isArray(items) ? items[i] : items)
+    return hasManyHoles(data) ? mapSparse(data, prune) : data.map(prune)
   }
   const props = schema.properties && typeof schema.properties === 'object' ? schema.properties : null
   const ap = schema.additionalProperties
@@ -1458,7 +1429,7 @@ function stripSchema(rest: any, branch: any): any {
   // never a silent loss.
   const hasUnion = (x: any) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf)
   if (hasUnion(rest) && hasUnion(branch)) return new Prune([rest, branch])
-  const out: any = { ...rest, ...branch, [MERGED]: true }
+  const out: any = { ...rest, ...branch }
   if (rest.properties || branch.properties) {
     const props: any = { ...rest.properties, ...branch.properties }
     // a key BOTH declare merges recursively — otherwise the branch's node
@@ -1511,10 +1482,10 @@ const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: Pred
 
 // anyOf (at-least-one): strip against the first branch whose stripped
 // candidate validates — fitting the data to any one branch is correct.
-function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, spot: Spot): any {
+function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope): any {
   for (const sub of branches) {
     const trial: PredicateScope = {}
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, spot)
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial)
     if (!fitsBoth(candidate, rest, sub, fullScan, trial)) continue
     if (trial.refused !== undefined) trials.refused = trial.refused
     return candidate
@@ -1533,7 +1504,7 @@ function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean, t
 // branch 2. Anything ambiguous (0 or >1 fit) returns unstripped, bar the
 // keys a sibling forbids (pruneForbidden), so the outer validate surfaces a
 // loud Error rather than a lossy strip.
-function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, spot: Spot): any {
+function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope): any {
   const origMatches: any[] = []
   const unstripped: PredicateScope = {}
   for (const sub of branches) {
@@ -1543,7 +1514,7 @@ function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, t
   // a refusal may be about an extra the strip would shed, so it settles nothing
   // yet: ask again about the stripped candidates below
   if (unstripped.refused !== undefined) origMatches.length = 0
-  if (origMatches.length === 1) return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials, spot)
+  if (origMatches.length === 1) return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials)
   // matches >1 branch: not oneOf-valid. The data already fits `rest`, so there
   // is nothing it forbids to prune.
   if (origMatches.length > 1) return data
@@ -1570,7 +1541,7 @@ function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, t
   let tie = false
   for (const sub of branches) {
     const trial: PredicateScope = {}
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, spot)
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial)
     if (!fitsBoth(candidate, rest, sub, fullScan, trial)) continue
     if (trial.refused !== undefined) {
       trials.refused = trial.refused

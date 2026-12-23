@@ -1511,142 +1511,6 @@ describe('caps are checked before a union\'s branches (v1.16.0)', () => {
   })
 })
 
-describe('filter: nested unions don\'t multiply (v1.16.1, board #5826)', () => {
-  // deep enough that doubling per level takes tens of seconds
-  const DEPTH = 26
-  const FAST = 4000
-  const timed = <T>(f: () => T): T => {
-    const start = performance.now()
-    const result = f()
-    expect(performance.now() - start).toBeLessThan(FAST)
-    return result
-  }
-  const nested = (depth: number, extra: any = {}): any => {
-    let v: any = { z: 1, ...extra }
-    for (let i = 0; i < depth; i++) v = { p: v, y: 1, ...extra }
-    return v
-  }
-
-  for (const union of ['anyOf', 'oneOf'] as const) {
-    test(`${union}: a union inside a key its siblings declare is filtered once`, () => {
-      let schema: any = { type: 'object', properties: { z: { type: 'number' } }, additionalProperties: false }
-      for (let i = 0; i < DEPTH; i++) {
-        schema = {
-          type: 'object',
-          properties: { p: schema, x: {}, y: {} },
-          additionalProperties: false,
-          [union]: [{ required: ['x'] }, { required: ['y'] }],
-        }
-      }
-      expect(timed(() => filter(nested(DEPTH, { junk: 1 }), schema))).toEqual(nested(DEPTH))
-    })
-  }
-
-  test('the same through arrays, tuples and additionalProperties schemas', () => {
-    const wraps: [string, (s: any) => any, (v: any) => any][] = [
-      ['items', (s) => ({ type: 'array', items: s }), (v) => [v]],
-      ['tuple', (s) => ({ type: 'array', items: [s] }), (v) => [v]],
-      ['additionalProperties', (s) => ({ type: 'object', additionalProperties: s }), (v) => ({ k: v })],
-    ]
-    for (const [, wrap, wrapData] of wraps) {
-      let schema: any = { type: 'object', properties: { z: {} }, additionalProperties: false }
-      let dirty: any = { z: 1, junk: 1 }
-      let clean: any = { z: 1 }
-      for (let i = 0; i < DEPTH; i++) {
-        schema = {
-          type: 'object',
-          properties: { p: wrap(schema), y: {} },
-          additionalProperties: false,
-          anyOf: [{ required: ['x'] }, { required: ['y'] }],
-        }
-        dirty = { p: wrapData(dirty), y: 1, junk: 1 }
-        clean = { p: wrapData(clean), y: 1 }
-      }
-      expect(timed(() => filter(dirty, schema))).toEqual(clean)
-    }
-  })
-
-  // siblings and branches both declare `p`, all the way down: every path
-  // through the branches makes a different schema, so nothing can be reused
-  const chain = (depth: number, name: string): any =>
-    depth === 0 ? {} : { properties: { p: chain(depth - 1, name), [name]: {} } }
-  const combinations = (depth: number): any =>
-    depth === 0
-      ? { type: 'object', properties: { z: {} } }
-      : {
-          type: 'object',
-          properties: { p: combinations(depth - 1) },
-          anyOf: [{ ...chain(depth, 'x'), required: ['x'] }, chain(depth, 'y')],
-        }
-
-  test('too many combinations of branches is an Error, not a hang', () => {
-    for (const opts of [undefined, { skipValidation: true }]) {
-      const result = timed(() => filter(nested(DEPTH), combinations(DEPTH), opts))
-      expect(result).toBeInstanceOf(Error)
-      expect(result.message).toContain('over 100000 combinations of branches')
-    }
-    // validate has no such limit: it merges nothing
-    expect(timed(() => validate(nested(DEPTH), combinations(DEPTH)))).toBe(true)
-    // both unions on one node multiply without any nesting in the data
-    let direct: any = { type: 'object', properties: { y: {} }, additionalProperties: false }
-    for (let i = 0; i < DEPTH; i++) direct = { oneOf: [{ required: ['x'] }, { required: ['y'] }], anyOf: [direct] }
-    expect(timed(() => filter({ y: 1, junk: 1 }, direct))).toBeInstanceOf(Error)
-    // a primitive has nothing to strip, so only validation speaks
-    expect(timed(() => filter(5, direct))).toEqual(new Error('root: Union mismatch'))
-  })
-
-  test('the limit is per value, and well clear of ordinary nesting', () => {
-    const row = nested(8, { junk: 1 })
-    const rows = timed(() => filter(Array.from({ length: 50 }, () => row), { type: 'array', items: combinations(8) }))
-    expect(rows).toEqual(Array.from({ length: 50 }, () => nested(8)))
-  })
-
-  test('nodes of the schema itself don\'t count toward the limit', () => {
-    // 110,000 branches, each with its own union at `p`: big, but written out
-    const branches = Array.from({ length: 110_000 }, (_, i) => ({
-      properties: { k: { const: i }, p: { anyOf: [{ type: 'object', properties: { a: {} } }] } },
-      required: ['k'],
-    }))
-    expect(filter({ k: 109_999, p: { a: 1, junk: 1 } }, { anyOf: branches })).toEqual({ k: 109_999, p: { a: 1 } })
-  })
-
-  test('one object in two places still comes back as two copies', () => {
-    const child = { type: 'object', properties: { z: {} }, anyOf: [{ required: ['z'] }] }
-    const shared = { z: 1, junk: 1 }
-    const result = filter(
-      { a: shared, b: shared, list: [shared, shared] },
-      {
-        type: 'object',
-        properties: { a: child, b: child, list: { type: 'array', items: child } },
-        anyOf: [{ required: ['nope'] }, { required: ['a'] }],
-      }
-    )
-    expect(result).toEqual({ a: { z: 1 }, b: { z: 1 }, list: [{ z: 1 }, { z: 1 }] })
-    expect(new Set([result.a, result.b, ...result.list]).size).toBe(4)
-  })
-
-  test('a remembered answer remembers that a predicate didn\'t judge it', () => {
-    // the first outer branch fails after `p` was filtered; the second reuses it.
-    // Only extras make the evaluator refuse, so the final validation is clean.
-    let asked = 0
-    setPredicateEvaluator((_source, value, scope) => {
-      asked++
-      if (scope && asked === 1) scope.refused = 'busy'
-      return Object.keys(value as object).length > 0
-    })
-    try {
-      const p = { type: 'object', properties: { a: {} }, anyOf: [{ $predicate: 'p' }, {}] }
-      const result = filter(
-        { p: { a: 1 }, y: 1 },
-        { type: 'object', properties: { p, y: {} }, anyOf: [{ required: ['x'] }, { required: ['y'] }] }
-      )
-      expect(result).toEqual(new Error('root: Not judged by its $predicate: busy'))
-    } finally {
-      setPredicateEvaluator(null)
-    }
-  })
-})
-
 describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board #5834)', () => {
   const MAX = 4_294_967_295
   const sparse = (held: Record<number, any> = {}, length = MAX): any[] => {
@@ -1657,7 +1521,7 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
   }
   const list = { type: 'array', items: { type: ['number', 'null'] } }
 
-  test('every entry point answers at once, and still finds a bad item at the far end', () => {
+  test('validate, filter and the gates answer at once, and still find a bad item at the far end', () => {
     const last = MAX - 1
     const gate = agentContract({ app: { type: 'object', properties: { list } } })
     const viaGate = (arr: any[]) => gate.check('app.list', arr, { root: 'app', proposed: { list: arr } })
@@ -1716,6 +1580,7 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
   })
 
   test('reading by key misses nothing an index would have found', () => {
+    // 300 long, so past the first hundred holes it is read by key
     const at = (define: (arr: any[]) => void) => {
       const arr = sparse({}, 300)
       define(arr)
@@ -1727,9 +1592,31 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
     for (const arr of [hidden, getter, proxied]) expect(validate(arr, list)).toBe(false)
     // a name that isn't an index isn't an item
     const named: any = at(() => {})
-    for (const name of ['01', '1.5', '-1', '1e2', 'length2']) named[name] = 'bad'
+    for (const name of ['0200', '200.5', '2e2', '+200', ' 200', '-1', 'length2']) named[name] = 'bad'
     expect(validate(named, list)).toBe(true)
     // an item that IS undefined is not a hole: what follows is still checked
     expect(validate([undefined, 'bad'], list)).toBe(false)
+  })
+
+  test('a bad item is found wherever it sits among the holes', () => {
+    // either side of the switch from counting (100 holes) to reading by key
+    for (const holes of [0, 1, 2, 98, 99, 100, 101, 102, 500]) {
+      for (const lead of [[], [1], [1, null]]) {
+        const good = [...lead]
+        good.length = lead.length + holes
+        const label = `${lead.length} items, ${holes} holes`
+        for (const after of [['bad'], [1, 'bad'], ['bad', 1]]) {
+          const arr: any[] = [...lead]
+          arr.length = good.length
+          after.forEach((v, i) => (arr[good.length + i] = v))
+          expect([label, validate(arr, list), filter(arr, list) instanceof Error]).toEqual([label, false, true])
+        }
+        const fine: any[] = [...lead]
+        fine.length = good.length
+        fine[good.length] = 2
+        const out = filter(fine, list)
+        expect([label, validate(fine, list), out.length, Object.keys(out)]).toEqual([label, true, fine.length, Object.keys(fine)])
+      }
+    }
   })
 })
