@@ -481,7 +481,7 @@ var mapItems = (data, fn) => {
     const own = heldIndexes(data, i + 1, i + 1 - blanks);
     if (!own)
       continue;
-    const out = data.slice(0, 0);
+    const out = Array.prototype.slice.call(data, 0, 0);
     out.length = len;
     for (const k of own)
       out[k] = fn(data[k], k);

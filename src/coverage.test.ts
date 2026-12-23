@@ -1674,6 +1674,10 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
       rows.push(1)
       expect(filter(rows, list)).toBeInstanceOf(Rows)
     }
+    // a property named `slice` survives structured clone, and is only data
+    const odd: any = sparse({ 5: 1 })
+    odd.slice = 'x'
+    expect(Object.keys(filter(odd, list))).toEqual(['5'])
   })
 
   test('a bad item is found wherever it sits among the holes', () => {

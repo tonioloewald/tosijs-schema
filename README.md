@@ -634,7 +634,7 @@ All files        |   99.79 |   99.85 |
  src/schema.ts   |   98.97 |   99.24 | 430-436
 ```
 
-425 tests, 5137 assertions.
+425 tests, 5138 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

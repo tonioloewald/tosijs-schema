@@ -789,7 +789,7 @@ const mapItems = (data: any[], fn: (item: any, i: number) => any): any[] => {
     ask *= 2
     const own = heldIndexes(data, i + 1, i + 1 - blanks)
     if (!own) continue
-    const out = data.slice(0, 0) // the kind of array `map` would have made
+    const out = Array.prototype.slice.call(data, 0, 0) // the kind of array `map` makes
     out.length = len
     for (const k of own) out[k] = fn(data[k], k)
     return out

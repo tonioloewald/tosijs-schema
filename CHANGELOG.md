@@ -21,7 +21,8 @@ to migrate.
   - Affected: `validate` in 1.16.0, and in earlier releases with
     `{ strict: true }`. `filter` and the gates in every earlier release. JSON
     can't carry such an array.
-  - An ordinary array costs `filter` about 10 ms more per million items.
+  - On Bun, an ordinary array costs `filter` 10 to 20 ms more per million items.
+    On Node it costs the same.
   - `inferSchema` still counts through a sparse sample.
 
 ### Docs
@@ -34,7 +35,7 @@ to migrate.
 
 ### Size
 
-The whole bundle is 11179 B gzipped (+301 B), and `validate` alone is
+The whole bundle is 11187 B gzipped (+309 B), and `validate` alone is
 4677 B (+203 B). All of it is the sparse-array handling.
 
 ## [1.16.0] — 2026-12-23

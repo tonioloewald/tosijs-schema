@@ -4,7 +4,7 @@
 > **Measured at:** v1.16.1
 > **Test Framework:** Bun Test
 > **Total Tests:** 425
-> **Total Assertions:** 5137
+> **Total Assertions:** 5138
 > **Pass Rate:** 100%
 <!-- /coverage:stats -->
 
