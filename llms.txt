@@ -12,7 +12,8 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
 - Schemas are plain, serializable JSON Schema objects (`s.email.schema` is
   `{ "type": "string", "format": "email" }`) — storable, wire-shippable, and
   usable directly by OpenAI/Anthropic structured outputs.
-- `validate(value, schemaOrBuilder, opts?)` returns boolean, never throws,
+- `validate(value, schemaOrBuilder, opts?)` returns boolean, never throws on
+  a well-formed schema,
   and accepts runtime plain-JSON schemas with zero preprocessing. By default
   arrays and dictionaries of 194+ items are SAMPLED (O(1)), so a single bad
   item usually passes: use `{ strict: true }` for untrusted data (`filter` too).
@@ -34,9 +35,11 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
 - `$predicate` keyword: serialized computational validation, inert until an
   evaluator is registered via `setPredicateEvaluator()`. Canonical source
   format: tjs-lang's docs/predicate-source-format.md (one arrow function, or a
-  cluster whose last function is the entry). The evaluator's third argument
-  (1.15.0) is one object per validation; setting `scope.refused = reason` means
-  "not judged", which makes the whole validation false.
+  cluster whose last function is the entry). It is code: tjs-lang runs only
+  sources marked `trustPredicate(source)`. It runs last at its node; only `true`
+  accepts. The evaluator's third argument (1.15.0) is one object per validation;
+  setting `scope.refused = reason` means "not judged", which makes the whole
+  validation false (a bare `false` is an ordinary no).
 - `agentContract(schemas, options?)`: contract gate for agent write surfaces
   (tosijs). Fail-closed over CONTRACTED roots; a path touching none passes
   unless constructed with `{ unknownPath: 'refuse' }`. `affectedRoots(path)`
@@ -48,8 +51,11 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
 - `contractValidator(value, schema)` (1.15.0): `true | Error`, strict, for
   tosijs's `setContractValidator(contractValidator)`. A schema with an
   unenforced keyword gets an `Error` for every value.
-- **1.15.0 is BREAKING** for `date-time`: UTC offsets are bounded to 23:59 and
-  a leap second must fall at 23:59 UTC. Licence is Apache-2.0 (was MIT).
+- **1.15.0 is BREAKING** for `date-time` (UTC offsets are bounded to 23:59 and
+  a leap second must fall at 23:59 UTC), `undefined` against a typeless `enum`
+  (fails), evaluators answering anything truthy but `true` (refused), and gate
+  schemas with a switched-off keyword such as `type: []` (refused). See README →
+  Upgrading → To 1.15.0. Licence is Apache-2.0 (was MIT).
 - **1.14.0 is BREAKING** for agentContract (roots outside the grammar throw;
   malformed paths are refused) and for filter under skipValidation (keys a
   sibling `additionalProperties: false` forbids are dropped). See README →
@@ -63,7 +69,7 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
 - `M` / `M.func`: railway-oriented pipelines with schema-validated I/O and
   timeouts.
 - Tree-shakeable: `sideEffects: false`, per-concern modules. Named imports
-  shake to ~4.0–6.5kB; `tosijs-schema/infer` is a self-contained ~1.6kB subpath.
+  shake to ~4.1–6.6kB; `tosijs-schema/infer` is a self-contained ~1.6kB subpath.
 
 ## Files
 

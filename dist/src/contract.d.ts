@@ -87,7 +87,13 @@ export interface AgentContract {
 }
 /** a builder (`s.object(...)`) or a plain JSON Schema object */
 export type SchemaLike = JSONSchema | boolean | Base<any> | Record<string, any>;
-/** keyword → the value shape validate's walk dereferences without checking (exported for drift tests) */
+/**
+ * keyword → the values that make it mean something, and what those are.
+ * Anything else either makes validate's walk throw (`required: 5`) or switches
+ * the keyword OFF without a word (`type: []`, `multipleOf: 0`, a NaN bound),
+ * and a gate must not advertise a keyword that refuses nothing.
+ * (exported for drift tests)
+ */
 export declare const KEYWORD_SHAPES: [string, (v: any) => boolean, string][];
 /** constraint keyword → the type(s) it applies to; anywhere else it is dead (exported for drift tests) */
 export declare const CONSTRAINT_DOMAINS: [string, string[]][];
@@ -115,10 +121,12 @@ export declare function unenforcedKeywords(schema: SchemaLike): string[];
  * `validate` is the wrong function to hand such a plug: it answers a bare
  * boolean, SAMPLES collections of 194+ items, and ignores keywords it does
  * not enforce. This always scans in full, never throws, and refuses what
- * `agentContract` refuses at construction. There is no construction step
- * here, so those come back as an `Error` for EVERY value: a schema with
- * anything in {@link unenforcedKeywords}, and one carrying `$predicate` while
- * no evaluator is registered.
+ * `agentContract` refuses. There is no construction step here, so a schema with
+ * anything in {@link unenforcedKeywords} gets an `Error` for EVERY value, and
+ * so does one carrying `$predicate` while no evaluator is registered.
+ *
+ * It walks the schema on each call to find those. For a fixed schema judged at
+ * a high rate, `agentContract` does that once, at construction.
  */
 export declare const contractValidator: (value: unknown, schema: SchemaLike) => true | Error;
 /**

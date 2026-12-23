@@ -22,9 +22,9 @@ Pin an exact version (or use a lockfile) if you cannot absorb a validation chang
 
 ## Upgrading
 
-### To 1.15.0 (from 1.14.x) — `date-time` offsets and leap seconds follow RFC 3339
+### To 1.15.0 (from 1.14.x) — `date-time` reads the offset; three small tightenings
 
-`format: 'date-time'` (`s.datetime`) ignored the UTC offset it matched. It is now part of the check ([#13](https://github.com/tonioloewald/tosijs-schema/issues/13)):
+**`date-time`.** `format: 'date-time'` (`s.datetime`) ignored the UTC offset it matched. It is now part of the check ([#13](https://github.com/tonioloewald/tosijs-schema/issues/13)):
 
 | Value under `format: 'date-time'` | ≤ 1.14.0 | 1.15.0 |
 | --- | --- | --- |
@@ -33,9 +33,19 @@ Pin an exact version (or use a lockfile) if you cannot absorb a validation chang
 | `1998-12-31T23:59:60-08:00` (a leap second at 07:59 UTC) | pass | **fail** |
 | `1998-12-31T15:59:60-08:00` (a leap second at 23:59 UTC) | fail | **pass** |
 
-**Who this affects:** almost nobody. No real time zone has such an offset, and no real leap second falls outside 23:59 UTC. **Migration:** a value that now fails is malformed; correct it at its source. `inferSchema(…, { formats: true })` uses the same check, so a column holding one is no longer labelled `date-time`.
+This affects almost nobody: no real time zone has such an offset, and no real leap second falls outside 23:59 UTC. A value that now fails is malformed, so correct it at its source. `inferSchema(…, { formats: true })` uses the same check, so a column holding one is no longer labelled `date-time`.
 
-Everything else is additive: [`contractValidator`](#one-value-one-schema-contractvalidator), and a [scope](#predicate-computed-checks) that lets a `$predicate` evaluator say it did not judge a value. `checkExamples` reports such an entry as `unverifiable`. The licence is now [Apache-2.0](#licence); earlier versions remain MIT.
+**The rest.** Each of these used to accept something it shouldn't:
+
+| Case | ≤ 1.14.0 | 1.15.0 | If you hit it |
+| --- | --- | --- | --- |
+| `undefined` against `{ enum: ['a'] }` with no `type` | pass | **fail** | list `undefined`, or leave the key out |
+| a `$predicate` evaluator that answers something truthy but not `true` (a Promise, say) | pass | **fail** | return `true`; an `async` evaluator never worked |
+| a schema in `agentContract` whose keyword is switched off by its value: `type: []`, `multipleOf: 0`, `$predicate: ''`, a `NaN` bound, a keyword set to `undefined` | constructs | **throws**, naming it | fix the value, or remove the keyword |
+
+Two changes you may notice without anything breaking. A `$predicate` now runs last, after the rest of its node, so a value that fails both reports the structural reason. And `agentContract` accepts `{ enum: [...] }` without a `type`, which it used to refuse.
+
+New: [`contractValidator`](#one-value-one-schema-contractvalidator), and a [scope](#predicate-computed-checks) that lets a `$predicate` evaluator say it did not judge a value. The licence is now [Apache-2.0](#licence); earlier versions remain MIT.
 
 ### To 1.14.0 (from 1.13.x) — `filter` drops forbidden keys; `agentContract` parses paths
 
@@ -289,12 +299,21 @@ const compiled = TypeCompiler.Compile(injected)        // ~1.0ms overhead
 compiled.Check(data)
 ```
 
-**Runtime schema benchmark (100k items):**
+**Runtime schema benchmark (100k items, one cold run):**
 ```
-tosijs (direct):     0.2ms   ← zero preprocessing
-TypeBox (injected):  1.2ms overhead + 2.5ms validation
+tosijs (strict):     40ms    ← zero preprocessing
+tosijs (sampling):   0.1ms   (checks 98 items, not 100k)
+TypeBox (interp):    18ms    after 0.2ms of Kind injection
+TypeBox (JIT):       1.8ms   after 0.5ms of injection + compile (needs new Function)
 Zod:                 not possible
 ```
+
+The advantage here is that there is nothing to prepare and no `eval`, not raw speed. (This table used to set the sampled run against TypeBox's full checks.)
+
+**A schema from someone you don't trust is input too.** `validate` never runs code from a schema (a `$predicate` runs only if the evaluator you registered agrees to), but two things can still hurt you:
+
+- **`pattern` is a regular expression that runs on your thread.** A hostile one, such as `^(a+)+$`, can take exponential time on a short string, and JavaScript can't interrupt it. Neither the pattern nor the data is sandboxed.
+- **A malformed schema (`{ required: 5 }`, `{ anyOf: [null] }`) can make `validate` throw** rather than answer, and deeply nested unions can make `filter` very slow. Nothing is wrongly accepted, but wrap the call, or check the schema with `unenforcedKeywords()` or `agentContract` first; both name malformed keywords.
 
 This matters for:
 - **Dynamic systems** where schemas are stored in databases or config
@@ -351,7 +370,7 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - Bundle size matters (edge functions, serverless cold starts)
 - Supply chain security matters (zero dependencies)
 - Schemas are data that flows through your system, not static configurations
-- Sampling-based validation is acceptable (statistical confidence for large datasets)
+- You have large collections you already trust, and sampling them is enough
 
 ## Installation
 
@@ -537,14 +556,14 @@ Import only what you use. The package is `sideEffects: false` and each concern i
 | You import | Pulls in | gzipped |
 | --- | --- | --- |
 | `inferSchema` (from `tosijs-schema/infer`) | just inference | **~1.6 kB** |
-| `validate` | the validator | ~4.1 kB |
-| `s` (builder) | builder + validator | ~4.0 kB |
-| `filter` | validator + filter | ~5.2 kB |
-| `diff` | validator + schema diff | ~4.4 kB |
-| `agentContract` | validator + contract layer | ~6.5 kB |
-| everything | the whole library | ~10.2 kB |
+| `validate` | the validator | ~4.2 kB |
+| `s` (builder) | builder + validator | ~4.1 kB |
+| `filter` | validator + filter | ~5.4 kB |
+| `diff` | validator + schema diff | ~4.5 kB |
+| `agentContract` | validator + contract layer | ~6.6 kB |
+| everything | the whole library | ~10.4 kB |
 
-`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~1.6 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 4.0–6.5 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
+`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~1.6 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 4.1–6.6 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
 
 ## Agent Contracts
 
@@ -626,7 +645,12 @@ setContractValidator(contractValidator)
 contractValidator('x', { type: 'number' }) // Error: root: Expected number
 ```
 
-Don't plug in `validate` itself: it samples long collections, gives no reason, and ignores keywords it doesn't enforce. `contractValidator` returns `true` or an `Error` with the reason, scans in full, and never throws. It refuses what `agentContract` refuses at construction, and since there is no construction step here, a schema using `allOf` (or a typo, or a constraint without a `type`) gets an `Error` for *every* value, naming the keyword. `unenforcedKeywords(schema)` finds those ahead of time.
+Don't plug in `validate` itself: it samples long collections, gives no reason, and ignores keywords it doesn't enforce. `contractValidator` returns `true` or an `Error` with the reason, scans in full, and never throws. It refuses what `agentContract` refuses, and since there is no construction step here, two kinds of schema get an `Error` for *every* value:
+
+- one that uses something `validate` doesn't enforce (`allOf`, a typo, a constraint without a `type`). The message names it, and `unenforcedKeywords(schema)` finds it ahead of time.
+- one with a `$predicate` while no evaluator is registered. `unenforcedKeywords` doesn't list that, since it depends on your setup and not on the schema.
+
+It walks the schema on every call to check. If you judge one fixed schema at a high rate, `agentContract` does that once, at construction.
 
 ### Examples as tests
 
@@ -635,13 +659,39 @@ Two conventions make a contract self-proving:
 - **`examples`** (standard keyword) — values the schema must accept
 - **`$counterexamples`** (our convention) — values it must refuse; a gate that never says no isn't a gate
 
-`checkExamples(schema)` lints the whole schema tree at definition time: every example must pass its own node, every counterexample must fail. It returns findings (empty = the spec doesn't lie); an entry that passes structurally but sits under a `$predicate` with no evaluator registered, or whose evaluator did not judge it, is reported as `unverifiable`.
+`checkExamples(schema)` lints the whole schema tree at definition time: every example must pass its own node, every counterexample must fail. It returns findings (empty = the spec doesn't lie); an entry that passes structurally but sits under a `$predicate` with no evaluator registered, or whose evaluator says it did not judge it (`scope.refused`), is reported as `unverifiable`.
 
 ### `$predicate`: computed checks
 
-A `$predicate` is the source of a function, for the checks JSON Schema can't express. It is inert until you register an evaluator with `setPredicateEvaluator()`; importing `tjs-lang/schema` registers tjs-lang's. This library treats the string as opaque. The canonical format is tjs-lang's [`$predicate` source format](https://github.com/tonioloewald/tjs-lang/blob/main/docs/predicate-source-format.md): one arrow function (`(cart) => cart.length >= 3`), or a cluster of function declarations whose last one is the entry. Only `true` should accept.
+A `$predicate` is the source of a function, for the checks JSON Schema can't express. It is inert until you register an evaluator with `setPredicateEvaluator()`. Importing `tjs-lang/schema` registers tjs-lang's, which runs only the sources you have marked as trusted:
 
-If you write an evaluator, it is called as `(source, value, scope)`. `scope` is one object per validation, the same for every call that validation makes, so you can key prepared work or a budget to it. When you can't judge a value (an unverifiable source, a budget spent), set `scope.refused` to the reason and return `false`. The whole validation is then `false`, with `Not judged by its $predicate: <reason>` through `onError`. A union doesn't count it as a branch that didn't match: it stops there, unless an earlier `anyOf` branch already matched. `filter` validates each branch trial separately, so each has its own scope.
+```typescript
+import { trustPredicate } from 'tjs-lang/schema' // also registers the evaluator
+import { validate } from 'tosijs-schema'
+
+const Cart = { type: 'array', $predicate: trustPredicate('(cart) => cart.length >= 3') }
+
+validate([1, 2, 3], Cart) // true
+validate([1], Cart)       // false
+```
+
+**A `$predicate` is code.** Trust sources you wrote. Never trust one that arrived as data, in a request, a file, or the schema you are about to validate with.
+
+This library treats the string as opaque. The canonical format is tjs-lang's [`$predicate` source format](https://github.com/tonioloewald/tjs-lang/blob/main/docs/predicate-source-format.md): one arrow function, or a cluster of function declarations whose last one is the entry. A predicate runs last, only on a value that matches the rest of its node, and never on `null` or `undefined`, even where the `type` allows them.
+
+**If you write an evaluator,** it is called as `(source, value, scope)` and accepts by returning exactly `true`. `scope` is one object per validation, the same for every call that validation makes, so you can key prepared work or a budget to it. When you can't judge a value (an unverifiable source, a budget spent), say so:
+
+```typescript
+setPredicateEvaluator((source, value, scope) => {
+  if (!canRun(source)) {
+    if (scope) scope.refused = 'untrusted source'
+    return false
+  }
+  return run(source, value) === true
+})
+```
+
+A bare `false` means the predicate ran and said no, and a union counts it as a branch that didn't match. `scope.refused` makes the whole validation `false`, with `Not judged by its $predicate: <reason>` through `onError`, unless an earlier `anyOf` branch already matched. `filter` returns that as an `Error`. **This works only with an evaluator that sets it,** so update your evaluator along with this library.
 
 **Extension-key guarantee:** `validate` ignores — and never mutates — unrecognized `$`-prefixed keys (and `x-*` keys), so conventions like `$counterexamples` and future `$exercise` metadata are safe to standardize on and travel with the schema.
 
@@ -723,15 +773,15 @@ Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (Decemb
 ```
 File             | % Funcs | % Lines | Uncovered Line #s
 -----------------|---------|---------|-------------------
-All files        |   99.77 |   99.70 |
- src/contract.ts |  100.00 |   99.38 | 793-794,832
+All files        |   99.77 |   99.83 |
+ src/contract.ts |  100.00 |  100.00 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   98.85 |   99.14 | 413-419
+ src/schema.ts   |   98.86 |   99.17 | 430-436
 ```
 
-391 tests, 1623 assertions.
+403 tests, 1937 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

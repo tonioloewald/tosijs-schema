@@ -44,7 +44,9 @@
   "releaseDoctor": {
     "securityEntries": [
       "src/contract.ts",
-      "src/schema.ts"
+      "src/schema.ts",
+      "src/monad.ts",
+      "src/infer.ts"
     ]
   },
   "devDependencies": {

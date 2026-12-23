@@ -406,6 +406,14 @@ describe('Format validator edge cases', () => {
         }
       }
       expect(accepted).toBe(8) // exactly one minute of the day per offset
+      expect(validate('2016-12-31T23:59:61Z', dt)).toBeFalse() // 60 is the last second there is
+      expect(validate('2016-12-31T15:59:61-08:00', dt)).toBeFalse()
+    })
+
+    test('an unknown format is an annotation, even when it names an Object method', () => {
+      for (const format of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', '__defineGetter__']) {
+        expect(validate('x', { type: 'string', format })).toBeTrue()
+      }
     })
 
     test('format: date is RFC 3339 full-date (day-in-month enforced)', () => {

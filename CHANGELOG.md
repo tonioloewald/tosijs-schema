@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [1.15.0] — 2026-12-23
 
-**One narrow BREAKING change, toward RFC 3339:** `format: 'date-time'` now
-checks the UTC offset. Everything else is additive. See README "Upgrading → To
-1.15.0".
+**Several small BREAKING changes, all toward correctness:** `format: 'date-time'`
+now checks the UTC offset, and three cases that accepted something they
+shouldn't are closed. See README "Upgrading → To 1.15.0".
 
 **Licence: Apache-2.0 from this version; earlier versions remain MIT.** Docs
 and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
@@ -29,28 +29,63 @@ and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
     it at its source, or drop `format`. `inferSchema(…, { formats: true })` no
     longer labels a column holding one `date-time`.
 
+- **`undefined` no longer passes an `enum` that has no `type`.** `const` already
+  refused it. `validate(undefined, { enum: ['a'] })`, and `{ m: undefined }`
+  where `m` is such an enum: before `true`, after `false`.
+  **Migration:** leave the key out, or list `undefined` in the enum.
+- **A `$predicate` evaluator accepts only with `true`.** Any truthy answer used
+  to pass, including the Promise an `async` evaluator returns, so such an
+  evaluator accepted everything. **Migration:** return a real boolean,
+  synchronously. tjs-lang's evaluator always has.
+- **`agentContract` refuses a keyword whose value switches it off**: `type: []`,
+  `multipleOf` of 2e-10 or less, a blank `$predicate`, a `NaN` or infinite
+  bound, or a keyword present but `undefined`. These constructed, and then
+  refused nothing. `unenforcedKeywords` lists them. `validate` still ignores
+  them. **Migration:** the error names the keyword; fix the value or remove it.
+
+### Changed
+
+- **A `$predicate` runs last at its node,** after `maxLength`, `maxItems`,
+  `required`, `properties` and the rest, as tjs-lang's format specification
+  already said. It ran straight after `type`. What is accepted doesn't change
+  with an evaluator that only answers yes or no. A value that fails both now
+  reports the structural reason, and an evaluator no longer sees input over
+  the schema's own limits.
+- **`agentContract` accepts `{ enum: [...] }` without a `type`,** now that the
+  enum settles `undefined` too.
+
 ### Added
 
 - **`contractValidator(value, schema)`** (board #4318, asked for by tosijs):
   `true`, or an `Error` with the reason. It is the per-value twin of
   `agentContract`, for `setContractValidator(contractValidator)` in tosijs.
-  Always strict, never throws, and refuses what `agentContract` refuses at
-  construction (unenforced keywords, a `$predicate` with no evaluator).
-- **A `$predicate` evaluator gets a scope, and can say it did not judge**
-  (board #5796, #5797, patch from tjs-lang). `PredicateEvaluator` is now called
-  as `(source, value, scope)`, with one `PredicateScope` object per validation,
-  shared by its union branch trials. Setting `scope.refused` to a reason makes
-  the whole validation `false`, reported as
-  `Not judged by its $predicate: <reason>`, instead of counting as a union
-  branch that did not match. An evaluator that takes two arguments behaves as
-  before. One with a third parameter of its own now receives the scope there.
+  Always strict, never throws, and refuses what `agentContract` refuses:
+  anything `unenforcedKeywords` lists, and a `$predicate` with no evaluator.
 
 ### Fixed
 
+- **A `$predicate` the evaluator could not judge is no longer an ordinary "no"**
+  (board #5796, #5797, patch from tjs-lang). An evaluator is now called as
+  `(source, value, scope)`, with one `PredicateScope` per validation. Setting
+  `scope.refused` to a reason makes the whole validation `false`, reported as
+  `Not judged by its $predicate: <reason>`. Until now it could only answer
+  `false`, like a predicate that ran and said no.
+  **This takes effect only with an evaluator that sets `scope.refused`, so
+  update yours together with this library.** An evaluator that takes two
+  arguments behaves as before; one with a third parameter of its own now
+  receives the scope there.
+  `filter` returns such a case as an `Error`, and never strips against another
+  branch instead.
 - **`checkExamples` reports an entry nothing judged as `unverifiable`,** with
-  the reason, when the evaluator refused it. A `$counterexamples` entry would
-  otherwise have looked refused by the schema. Only evaluators that set
-  `scope.refused` are affected.
+  the reason. A `$counterexamples` entry would otherwise have looked refused by
+  the schema.
+- **`filter` returns an `Error` instead of throwing** when the data has a
+  throwing getter, or the schema is nested thousands of levels deep.
+- **`agentContract.check()`, `checkExamples` and `filter` no longer throw when an
+  evaluator throws something that isn't an `Error`** (`null`, or an object whose
+  `message` throws).
+- `format: '__proto__'` made `validate` throw, and `format: 'hasOwnProperty'`
+  refused valid strings. Both are unknown formats, and are ignored as such.
 
 ### Docs and tooling
 
@@ -62,6 +97,11 @@ and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
 - **The README's benchmark figures are re-measured** against Zod 4.6.7. A
   strict scan is now about level with Zod, not "~2x faster". 1.15.0 itself is
   as fast as 1.14.0 there.
+- The README's runtime-schema benchmark set a sampled tosijs run against full
+  TypeBox checks. It now shows both.
+- "Never throws" was too broad a claim for `validate`: a malformed schema such
+  as `{ required: 5 }` can make it throw. The docs say so, and now warn that
+  `pattern` runs a supplied regular expression, unsandboxed.
 - The `$predicate` source format is specified, in tjs-lang's
   `docs/predicate-source-format.md`; the docs point there.
 - Corrected two stale claims: an example said `maxProperties` is not validated
@@ -70,9 +110,10 @@ and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
 
 ### Size
 
-The whole bundle is 10413 B gzipped (+240 B). `validate` is +126 B (4069 →
-4195 B), `s`, `filter` and `diff` about the same, `agentContract` +136 B
-(6474 → 6610 B) and `infer` +58 B (1581 → 1639 B).
+The whole bundle is 10698 B gzipped (+525 B). `validate` is +247 B (4069 →
+4316 B), with `s` and `diff` about the same; `filter` +376 B (5174 → 5550 B);
+`agentContract` +310 B (6474 → 6784 B); `infer` +70 B (1581 → 1651 B). The
+offset check, the predicate scope and its refusals account for most of it.
 
 ## [1.14.0] — 2026-10-25
 

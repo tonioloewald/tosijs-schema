@@ -33,6 +33,8 @@ const RX_DATE_TIME =
   /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/
 
 export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
+  // no prototype: `format: 'toString'` is an unknown format, not a method
+  __proto__: null as never,
   // Hand-rolled rather than a regex: the obvious `/^\S+@\S+\.\S+$/` is
   // QUADRATIC, because `\S` matches both `@` and `.` so a non-matching value
   // makes the two runs enumerate every split point. Measured on the shipped

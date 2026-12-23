@@ -621,6 +621,20 @@ describe('Algebra', () => {
     expect(validate(arr, schema, { strict: true })).toBeFalse() // strict: caught
   })
 
+  test('filter returns an Error for a throwing getter and a schema nested past the stack', () => {
+    const data = { get a() { throw new Error('boom') } }
+    const result = filter(data, { type: 'object', properties: { a: { type: 'number' } } })
+    expect(result).toBeInstanceOf(Error)
+    expect(result.message).toContain('boom')
+    let deep: any = { type: 'array' }
+    let nest: any = []
+    for (let i = 0; i < 200_000; i++) {
+      deep = { type: 'array', items: deep }
+      nest = [nest]
+    }
+    expect(filter(nest, deep)).toBeInstanceOf(Error)
+  })
+
   test('filter cannot be prototype-polluted via an own __proto__ key', () => {
     const dirty = JSON.parse('{"p":"q","__proto__":{"a":"hi"}}')
     const out = filter(dirty, {
