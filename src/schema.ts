@@ -192,9 +192,10 @@ export interface JSONSchema {
    * Computational validation (progressive enhancement). The value is the
    * *source* of a predicate (conceptually: takes the value at this node,
    * returns boolean) — the "computational half" plain JSON Schema can't
-   * express (open value grammars, recursive structure). The exact source
-   * format is defined by the registered evaluator, pending a specification
-   * from the canonical engine (tjs-lang).
+   * express (open value grammars, recursive structure). Opaque here: the
+   * registered evaluator reads it. The canonical format is tjs-lang's
+   * docs/predicate-source-format.md: one arrow function, or a cluster of
+   * function declarations whose last one is the entry.
    *
    * A naive validator ignores this keyword and checks only the structural part.
    * A predicate-aware one runs it — but only when an evaluator has been
@@ -775,12 +776,25 @@ export type ErrorHandler = (path: string, msg: string) => void
 
 export interface ValidateOptions {
   onError?: ErrorHandler
-  /** Enable strict validation: no stride sampling (full array/dict scan). maxProperties is enforced regardless (v1.9.0). */
+  /**
+   * Check EVERY item. Without it, an array or dictionary of 194+ items is
+   * sampled, and most single bad items pass. Always set it for untrusted data.
+   */
   strict?: boolean
   /** @deprecated Use `strict` instead. */
   fullScan?: boolean
 }
 
+/**
+ * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never throws.
+ *
+ * **By default an array or dictionary of 194+ items is SAMPLED, not checked in
+ * full**, at positions anyone can compute from its length. Pass
+ * `{ strict: true }` for untrusted data.
+ *
+ * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`
+ * lists the ones a schema uses.
+ */
 export function validate(
   val: any,
   builderOrSchema: Base<any> | Record<string, any> | boolean,
@@ -1087,7 +1101,10 @@ export function validateResolved(
 
 export interface FilterOptions {
   onError?: ErrorHandler
-  /** Enable strict validation: no stride sampling (full array/dict scan). maxProperties is enforced regardless (v1.9.0). */
+  /**
+   * Check EVERY item. Without it, an array or dictionary of 194+ items is
+   * sampled, and most single bad items pass. Always set it for untrusted data.
+   */
   strict?: boolean
   /** @deprecated Use `strict` instead. */
   fullScan?: boolean
@@ -1100,6 +1117,11 @@ export interface FilterOptions {
   skipValidation?: boolean
 }
 
+/**
+ * Strip what the schema doesn't allow, then validate the result: the stripped
+ * data, or an `Error`. The validation SAMPLES collections of 194+ items, as
+ * `validate` does; pass `{ strict: true }` for untrusted data.
+ */
 export function filter(
   data: any,
   builderOrSchema: Base<any> | Record<string, any> | boolean,

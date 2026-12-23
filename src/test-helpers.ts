@@ -3,8 +3,8 @@
 import type { PredicateEvaluator } from './schema'
 
 /**
- * Validation samples arrays and dictionaries longer than 97 items at a
- * prime stride of 97 (see `validate`). Index 3 is never sampled, so a bad
+ * Validation samples arrays and dictionaries of 194+ items, stepping by
+ * floor(length / 97) (see `validate`). In a 500-item list index 3 is never sampled, so a bad
  * value there passes the default sampled mode and must fail `{ strict: true }`.
  * Use it to prove that strict mode reaches a code path.
  */

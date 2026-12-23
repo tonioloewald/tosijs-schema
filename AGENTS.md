@@ -12,5 +12,5 @@
 > improvement is the goal — see the repo's `CONTRIBUTING.md`.
 
 Project-specific guidance lives in `CLAUDE.md` (commands, architecture, releasing —
-including the **human-only publish/push gate**). The shared practices above are the
+including the **human-only publish approval**; pushing needs no approval). The shared practices above are the
 baseline; add further project-specific instructions there as they emerge.

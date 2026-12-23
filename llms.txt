@@ -13,9 +13,9 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
   `{ "type": "string", "format": "email" }`) — storable, wire-shippable, and
   usable directly by OpenAI/Anthropic structured outputs.
 - `validate(value, schemaOrBuilder, opts?)` returns boolean, never throws,
-  and accepts runtime plain-JSON schemas with zero preprocessing. Arrays and
-  dictionaries over 97 items are validated by prime-stride sampling in O(1)
-  unless `{ strict: true }`.
+  and accepts runtime plain-JSON schemas with zero preprocessing. By default
+  arrays and dictionaries of 194+ items are SAMPLED (O(1)), so a single bad
+  item usually passes: use `{ strict: true }` for untrusted data (`filter` too).
 - Implements a practical subset of JSON Schema. Enforced incl. `anyOf`,
   `oneOf` (exactly-one; expensive, warns), `exclusiveMinimum`/`Maximum`.
   NOT enforced: `$ref`, `allOf`, `not`, `if`/`then`/`else`,
@@ -32,7 +32,11 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
   required (`.optional` opts a field out).
 - `Infer<typeof Schema>` derives the TypeScript type from a builder.
 - `$predicate` keyword: serialized computational validation, inert until an
-  evaluator is registered via `setPredicateEvaluator()`.
+  evaluator is registered via `setPredicateEvaluator()`. Canonical source
+  format: tjs-lang's docs/predicate-source-format.md (one arrow function, or a
+  cluster whose last function is the entry). The evaluator's third argument
+  (1.15.0) is one object per validation; setting `scope.refused = reason` means
+  "not judged", which makes the whole validation false.
 - `agentContract(schemas, options?)`: contract gate for agent write surfaces
   (tosijs). Fail-closed over CONTRACTED roots; a path touching none passes
   unless constructed with `{ unknownPath: 'refuse' }`. `affectedRoots(path)`
@@ -41,11 +45,16 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
   (`[id=5]`) matches any segment, a malformed path is refused (check) or
   throws SyntaxError (affectedRoots), and roots must be dotted names
   (element-scoped roots like `list[0]` throw at construction).
-  **1.14.0 is BREAKING** for agentContract (roots outside the grammar throw;
+- `contractValidator(value, schema)` (1.15.0): `true | Error`, strict, for
+  tosijs's `setContractValidator(contractValidator)`. A schema with an
+  unenforced keyword gets an `Error` for every value.
+- **1.15.0 is BREAKING** for `date-time`: UTC offsets are bounded to 23:59 and
+  a leap second must fall at 23:59 UTC. Licence is Apache-2.0 (was MIT).
+- **1.14.0 is BREAKING** for agentContract (roots outside the grammar throw;
   malformed paths are refused) and for filter under skipValidation (keys a
   sibling `additionalProperties: false` forbids are dropped). See README →
   Upgrading → To 1.14.0.
-  `checkExamples(schema)`: lints `examples` (must pass) and
+- `checkExamples(schema)`: lints `examples` (must pass) and
   `$counterexamples` (must fail).
 - `inferSchema(sample, opts?)`: derive a JSON Schema from example data
   (runtime inverse of `Infer<S>`). Structure only, objects open, unifies

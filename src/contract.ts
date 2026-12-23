@@ -410,7 +410,7 @@ const unenforced = (s: any, at = 'root'): string[] => {
  * does **not** enforce — a keyword outside `ENFORCED_KEYWORDS` (`allOf`, `not`,
  * `$ref`, `if`/`then`, `patternProperties`, …), a `format` outside
  * `ENFORCED_FORMATS`, an invalid `pattern`, a non-primitive `const`/`enum`, a
- * multi-type array, and so on — each as a `root.path.keyword` string. Empty
+ * constraint without a `type`, and so on — each as a `root.path.keyword` string. Empty
  * means the schema is fully within the enforced subset.
  *
  * This is the honest counterpart to `validate` returning a boolean: `validate`
@@ -448,7 +448,7 @@ const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): t
  * schema and answer `true`, or an `Error` whose message is the reason.
  *
  * `validate` is the wrong function to hand such a plug: it answers a bare
- * boolean, SAMPLES collections over 97 items, and ignores keywords it does
+ * boolean, SAMPLES collections of 194+ items, and ignores keywords it does
  * not enforce. This always scans in full, never throws, and refuses what
  * `agentContract` refuses at construction. There is no construction step
  * here, so those come back as an `Error` for EVERY value: a schema with

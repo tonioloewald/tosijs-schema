@@ -515,7 +515,7 @@ describe('Algebra', () => {
         // DEFAULT path too — this is the guard that #8/#9 slipped past: a
         // keyword can sit in ENFORCED_KEYWORDS yet be skipped by the lenient
         // default path (maxProperties did, for three minor versions). Fixtures
-        // are tiny (no >97 stride sampling), so every enforced keyword MUST
+        // are tiny (far below the 194 where sampling starts), so every enforced keyword MUST
         // reject its fail case without strict. If a future keyword is only
         // strict-enforced, this fails loudly instead of shipping fail-open.
         expect(validate(pass, schema)).toBeTrue()
@@ -719,7 +719,7 @@ describe('Algebra', () => {
     }
   })
 
-  test('strict propagates through the multi-type union dispatch (>97-item array)', () => {
+  test('strict propagates through the multi-type union dispatch (sampled-size array)', () => {
     // a bad element at an unsampled index inside a union-typed array must be
     // caught under strict — pins option propagation across the inline union
     const schema = { type: 'array', items: { type: ['string', 'number'] } }

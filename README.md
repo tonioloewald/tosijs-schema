@@ -22,6 +22,21 @@ Pin an exact version (or use a lockfile) if you cannot absorb a validation chang
 
 ## Upgrading
 
+### To 1.15.0 (from 1.14.x) — `date-time` offsets and leap seconds follow RFC 3339
+
+`format: 'date-time'` (`s.datetime`) ignored the UTC offset it matched. It is now part of the check ([#13](https://github.com/tonioloewald/tosijs-schema/issues/13)):
+
+| Value under `format: 'date-time'` | ≤ 1.14.0 | 1.15.0 |
+| --- | --- | --- |
+| `2020-01-01T10:00:00+24:00` (offset hour over 23) | pass | **fail** |
+| `1990-12-31T10:00:00+10:60` (offset minute over 59) | pass | **fail** |
+| `1998-12-31T23:59:60-08:00` (a leap second at 07:59 UTC) | pass | **fail** |
+| `1998-12-31T15:59:60-08:00` (a leap second at 23:59 UTC) | fail | **pass** |
+
+**Who this affects:** almost nobody. No real time zone has such an offset, and no real leap second falls outside 23:59 UTC. **Migration:** a value that now fails is malformed; correct it at its source. `inferSchema(…, { formats: true })` uses the same check, so a column holding one is no longer labelled `date-time`.
+
+Everything else is additive: [`contractValidator`](#one-value-one-schema-contractvalidator), and a [scope](#predicate-computed-checks) that lets a `$predicate` evaluator say it did not judge a value. `checkExamples` reports such an entry as `unverifiable`. The licence is now [Apache-2.0](#licence); earlier versions remain MIT.
+
 ### To 1.14.0 (from 1.13.x) — `filter` drops forbidden keys; `agentContract` parses paths
 
 Where `filter` can't fit the data to any `anyOf`/`oneOf` branch, it used to hand the data back with every key intact. With `skipValidation` that was the result you got, so a key that an `additionalProperties: false` beside the union forbids (`isAdmin`, say) came straight through. It now drops the keys that a schema beside the union forbids outright, including inside nested `properties` and `items`, and leaves everything else alone. Such a key can never validate, so no valid data is lost. `validate` is unchanged.
@@ -426,21 +441,22 @@ s.string
 
 ## Validation
 
-### Default (Fast)
+### By default, a collection of 194 or more items is sampled
 
 ```typescript
 validate(data, schema) // boolean
 ```
 
-Uses stride sampling for large arrays/objects (O(1) for >97 items).
+`validate` checks every item of an array or dictionary up to 193 items long. Past that it checks 97–145 evenly spaced ones, always including the first and last. That makes it O(1) on large data, and it means **one bad item in a long list will usually pass**. The positions depend only on the length, so anyone who controls the data knows where not to look. The sample is for data you trust and want to sanity-check.
 
-### Strict (Full)
+### Untrusted data: `{ strict: true }`
 
 ```typescript
 validate(data, schema, { strict: true })
+filter(data, schema, { strict: true }) // filter validates its result the same way
 ```
 
-Validates every item (no stride sampling). `maxProperties` is enforced in every mode as of v1.9.0, so `strict` no longer changes it.
+Checks every item. Use it wherever a wrong answer matters: request bodies, agent output, anything crossing a trust boundary. `agentContract`, `contractValidator` and `M.func` are always strict unless you opt `agentContract` out. `maxProperties` is enforced in every mode as of v1.9.0, so `strict` no longer changes it.
 
 ### Error Handling
 
@@ -591,11 +607,26 @@ Through 1.13.0 the matcher was a string-prefix test, and a respelled multi-segme
 
 **What a check costs, and how to call it.** `check()` validates the whole proposed root, strictly, on every call, so each write is O(size of the root). Two consequences:
 - **Send one proposal per transaction, not one per path.** A surface that applies N field writes to one root and checks each one separately pays O(N × root size) to say the same thing N times. Assemble the new root once, then `check` it once.
-- **Contract fine-grained roots.** `app.order` is cheaper to judge per write than `app`, and a huge root that rarely changes as a whole is the case `{ strict: false }` exists for (sampled validation: O(1) on arrays and dictionaries over 97 items, at the cost of exhaustiveness).
+- **Contract fine-grained roots.** `app.order` is cheaper to judge per write than `app`, and a huge root that rarely changes as a whole is the case `{ strict: false }` exists for (sampled validation: O(1) on arrays and dictionaries of 194 or more items, at the cost of exhaustiveness).
 
 **`describe()` output carries this library's extension keys.** The plain-JSON contract keeps `$predicate`, `$counterexamples`, `$inferred` and any `x-*` keys, so a remote reader sees everything the gate enforces. Most JSON Schema tools ignore unknown keywords, but Ajv's default `strict` mode throws on them. Construct it with `new Ajv({ strict: false })` (or `strictSchema: false`), or strip `$`-prefixed keys before handing the contract to a strict validator. Stripping `$predicate` means that validator won't enforce what the gate does.
 
-**The gate fails closed.** Schemas are deep-copied at construction and again out of `describe()`, so mutating either the original schema object or `describe()`'s return value cannot change what `check()` enforces. Construction validates every schema key against an **allowlist** — the `ENFORCED_KEYWORDS` set `validate` actually implements, plus annotations (`title`, `description`, `default`, `examples`, `$counterexamples`, …) and `x-*` extensions. Anything else — `allOf`/`not`/`$ref`, unimplemented spec keywords, even typos like `minumum` — is refused with an `Error`: a constraint that ships in `describe()` as "what's legal" but is never enforced would be a silent hole; express such constraints via `$predicate` instead. Value-level holes are refused too: `format` outside `ENFORCED_FORMATS`, invalid `pattern` regexes, tuple `items` without an exact `maxItems` cap, non-primitive `const`/`enum` members, and multi-type arrays. Boolean schemas are legal and enforced (`properties: { key: false }` forbids the key). Protocol breaches fail closed as well: any write touching a contracted root — at it, under it, or above it — without a proposal for that exact root, a mismatched `proposal.root`, and ancestor writes spanning several contracted roots are all refused with an `Error` naming the breach.
+**The gate fails closed.** Schemas are deep-copied at construction and again out of `describe()`, so mutating either the original schema object or `describe()`'s return value cannot change what `check()` enforces. Construction validates every schema key against an **allowlist** — the `ENFORCED_KEYWORDS` set `validate` actually implements, plus annotations (`title`, `description`, `default`, `examples`, `$counterexamples`, …) and `x-*` extensions. Anything else — `allOf`/`not`/`$ref`, unimplemented spec keywords, even typos like `minumum` — is refused with an `Error`: a constraint that ships in `describe()` as "what's legal" but is never enforced would be a silent hole; express such constraints via `$predicate` instead. Value-level holes are refused too: `format` outside `ENFORCED_FORMATS`, invalid `pattern` regexes, tuple `items` without an exact `maxItems` cap, and non-primitive `const`/`enum` members. Boolean schemas are legal and enforced (`properties: { key: false }` forbids the key). Protocol breaches fail closed as well: any write touching a contracted root — at it, under it, or above it — without a proposal for that exact root, a mismatched `proposal.root`, and ancestor writes spanning several contracted roots are all refused with an `Error` naming the breach.
+
+### One value, one schema: `contractValidator`
+
+`contractValidator(value, schema)` is the same judgement for a plug that takes a value and a schema, such as tosijs's component contracts:
+
+```typescript
+import { setContractValidator } from 'tosijs'
+import { contractValidator } from 'tosijs-schema'
+
+setContractValidator(contractValidator)
+
+contractValidator('x', { type: 'number' }) // Error: root: Expected number
+```
+
+Don't plug in `validate` itself: it samples long collections, gives no reason, and ignores keywords it doesn't enforce. `contractValidator` returns `true` or an `Error` with the reason, scans in full, and never throws. It refuses what `agentContract` refuses at construction, and since there is no construction step here, a schema using `allOf` (or a typo, or a constraint without a `type`) gets an `Error` for *every* value, naming the keyword. `unenforcedKeywords(schema)` finds those ahead of time.
 
 ### Examples as tests
 
@@ -604,9 +635,13 @@ Two conventions make a contract self-proving:
 - **`examples`** (standard keyword) — values the schema must accept
 - **`$counterexamples`** (our convention) — values it must refuse; a gate that never says no isn't a gate
 
-`checkExamples(schema)` lints the whole schema tree at definition time: every example must pass its own node, every counterexample must fail. It returns findings (empty = the spec doesn't lie); a counterexample that passes structurally but sits under a `$predicate` with no evaluator registered is reported as `unverifiable` rather than `accepted`.
+`checkExamples(schema)` lints the whole schema tree at definition time: every example must pass its own node, every counterexample must fail. It returns findings (empty = the spec doesn't lie); an entry that passes structurally but sits under a `$predicate` with no evaluator registered, or whose evaluator did not judge it, is reported as `unverifiable`.
 
-Note: the `$predicate` *source format* is defined by whatever evaluator you register via `setPredicateEvaluator()` — this library treats the string as opaque. A canonical format specification is pending in tjs-lang (see `UPSTREAM.md`).
+### `$predicate`: computed checks
+
+A `$predicate` is the source of a function, for the checks JSON Schema can't express. It is inert until you register an evaluator with `setPredicateEvaluator()`; importing `tjs-lang/schema` registers tjs-lang's. This library treats the string as opaque. The canonical format is tjs-lang's [`$predicate` source format](https://github.com/tonioloewald/tjs-lang/blob/main/docs/predicate-source-format.md): one arrow function (`(cart) => cart.length >= 3`), or a cluster of function declarations whose last one is the entry. Only `true` should accept.
+
+If you write an evaluator, it is called as `(source, value, scope)`. `scope` is one object per validation, the same for every call that validation makes, so you can key prepared work or a budget to it. When you can't judge a value (an unverifiable source, a budget spent), set `scope.refused` to the reason and return `false`. The whole validation is then `false`, with `Not judged by its $predicate: <reason>` through `onError`. A union doesn't count it as a branch that didn't match: it stops there, unless an earlier `anyOf` branch already matched. `filter` validates each branch trial separately, so each has its own scope.
 
 **Extension-key guarantee:** `validate` ignores — and never mutates — unrecognized `$`-prefixed keys (and `x-*` keys), so conventions like `$counterexamples` and future `$exercise` metadata are safe to standardize on and travel with the schema.
 
@@ -676,7 +711,7 @@ No `zod-to-json-schema`. No conversion artifacts. Fewer tokens.
 
 | Decision | Rationale |
 |----------|-----------|
-| Stride sampling (97) | Prime number, checks ~1% of large collections, always verifies first/last |
+| Stride sampling (97) | Checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last; `{ strict: true }` checks them all |
 | `maxProperties` enforced in every mode (v1.9.0) | O(N) in own keys, counting non-enumerable ones too (v1.11.0 — the earlier `max+1` short-circuit can't see keys `for..in` skips); only schemas that declare a count keyword pay it |
 | `additionalProperties: false` enforced (since v1.5.0) | Unknown keys are refused; previously a falsy-check bug skipped this — use `filter()` for lenient intake that strips extras instead |
 
@@ -697,6 +732,6 @@ All files        |   99.77 |   99.69 |
 373 tests, 1522 assertions.
 <!-- /coverage:readme -->
 
-## License
+## Licence
 
-MIT
+Code is [Apache-2.0](LICENSE). Documentation and other content, including the code samples in the docs, are [CC0 1.0](LICENSE-CONTENT): public domain, no attribution needed. The exception is the logo: it is [CC BY 4.0](LICENSE-LOGOS), so use it freely, but credit it. What you make with it is yours. Versions up to 1.14.0 remain MIT.

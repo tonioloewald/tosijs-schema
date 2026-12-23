@@ -1,5 +1,5 @@
 import { describe, test, expect, afterAll } from 'bun:test'
-import { s, validate, diff, filter, setWarnings, BUILDER, isBuilder } from './schema'
+import { s, validate, diff, filter, setWarnings, setPredicateEvaluator, BUILDER, isBuilder } from './schema'
 import { agentContract, checkExamples } from './contract'
 import { M } from './monad'
 
@@ -1354,6 +1354,34 @@ describe('filter never returns a key an additionalProperties: false sibling forb
           if (out instanceof Error) continue
           expect(forbidden(out)).toBeFalse()
         }
+      }
+    }
+  })
+})
+
+describe('what sampling checks, as documented (v1.15.0)', () => {
+  const checked = (n: number, dict = false) => {
+    const seen = new Set<number>()
+    const prev = setPredicateEvaluator((_source, v) => (seen.add(v as number), true))
+    try {
+      const list = Array.from({ length: n }, (_, i) => i)
+      if (dict) {
+        validate(Object.fromEntries(list.map((i) => [`k${i}`, i])), { type: 'object', additionalProperties: { $predicate: 'x' } })
+      } else validate(list, { type: 'array', items: { $predicate: 'x' } })
+    } finally {
+      setPredicateEvaluator(prev)
+    }
+    return seen
+  }
+
+  test('every item up to 193; from 194, 97-145 of them with both ends', () => {
+    for (const dict of [false, true]) {
+      expect(checked(193, dict).size).toBe(193)
+      expect(checked(194, dict).size).toBeLessThan(194)
+      for (const n of [194, 290, 291, 500, 1000, 4999]) {
+        const seen = checked(n, dict)
+        expect(seen.size).toBeWithin(97, 146)
+        expect(seen.has(0) && seen.has(n - 1)).toBe(true)
       }
     }
   })

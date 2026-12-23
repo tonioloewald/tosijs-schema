@@ -8,12 +8,14 @@ practices: file, don't fix — never edit the other repo from here).
   proposal (tosijs-side test). Companion to tosijs-schema 1.5.0's fail-closed
   hardening of `agentContract.check()` (missing proposal ⇒ protocol-breach
   Error). Filed 2026-08-06 from the v1.5.0 pre-release review.
-- [tjs-lang#26](https://github.com/tonioloewald/tjs-lang/issues/26) — export a
+- ✅ [tjs-lang#26](https://github.com/tonioloewald/tjs-lang/issues/26) — export a
   tosijs-schema-compatible `createPredicateEvaluator` and SPECIFY the
   `$predicate` source format (this repo's test stand-ins currently disagree:
   function-cluster vs arrow expression; docs say "evaluator-defined" pending
   this). Align stand-ins/docs to the canonical format when it lands. Filed
   2026-08-06 from the v1.5.0 pre-release review.
+  Closed 2026-12-03: specified in tjs-lang's `docs/predicate-source-format.md`
+  (0.14.1). Stand-ins and docs here aligned in 1.15.0 (board #4582).
 - [tjs-lang#32](https://github.com/tonioloewald/tjs-lang/issues/32) — asks what
   schema-cost / fuel-metering info the ajs VM wants now that tosijs-schema 1.8.0
   enforces the expensive `oneOf`. Rather than design a `schemaCost()`/cost-hook
