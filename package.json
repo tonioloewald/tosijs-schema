@@ -41,6 +41,12 @@
     "LICENSE-LOGOS",
     "!dist/**/.metadata_never_index"
   ],
+  "releaseDoctor": {
+    "securityEntries": [
+      "src/contract.ts",
+      "src/schema.ts"
+    ]
+  },
   "devDependencies": {
     "@sinclair/typebox": "^0.34.52",
     "@types/bun": "latest",
