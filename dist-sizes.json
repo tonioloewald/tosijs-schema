@@ -1,12 +1,12 @@
 {
-  "version": "1.14.0",
+  "version": "1.15.0",
   "gz": {
-    "everything": 10173,
-    "validate": 4069,
-    "s": 3946,
-    "filter": 5174,
-    "diff": 4358,
-    "agentContract": 6474,
-    "infer": 1581
+    "everything": 10698,
+    "validate": 4316,
+    "s": 4184,
+    "filter": 5550,
+    "diff": 4604,
+    "agentContract": 6784,
+    "infer": 1651
   }
 }

@@ -691,7 +691,9 @@ setPredicateEvaluator((source, value, scope) => {
 })
 ```
 
-A bare `false` means the predicate ran and said no, and a union counts it as a branch that didn't match. `scope.refused` makes the whole validation `false`, with `Not judged by its $predicate: <reason>` through `onError`, unless an earlier `anyOf` branch already matched. `filter` returns that as an `Error`. **This works only with an evaluator that sets it,** so update your evaluator along with this library.
+A bare `false` means the predicate ran and said no, and a union counts it as a branch that didn't match. `scope.refused` makes the whole validation `false`, with `Not judged by its $predicate: <reason>` through `onError`, unless an earlier `anyOf` branch already matched. `filter` returns that as an `Error`.
+
+**This works only with an evaluator that sets it.** One that answers a bare `false` for a value it didn't judge lets a `oneOf` accept a value that matches two of its branches (always the case through 1.14.0; tjs-lang through 0.14.7 answers that way). Until yours sets it, use `anyOf`, or make the branches exclusive by structure, with a `const` discriminator or `additionalProperties: false`.
 
 **Extension-key guarantee:** `validate` ignores — and never mutates — unrecognized `$`-prefixed keys (and `x-*` keys), so conventions like `$counterexamples` and future `$exercise` metadata are safe to standardize on and travel with the schema.
 
@@ -781,7 +783,7 @@ All files        |   99.77 |   99.83 |
  src/schema.ts   |   98.86 |   99.17 | 430-436
 ```
 
-403 tests, 1937 assertions.
+404 tests, 1942 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

@@ -330,6 +330,31 @@ describe('one validation, as its evaluator sees it (PredicateScope, #5796, #5797
     }
   })
 
+  test('oneOf: a bare `false` counts as no match, so only `scope.refused` closes the gap (CHANGELOG 1.15.0)', () => {
+    const branches = (extra = {}): any[] => [
+      { type: 'object', properties: { a: {} }, required: ['a'], $predicate: 'p', ...extra },
+      { type: 'object', properties: { b: {} }, required: ['b'], ...extra },
+    ]
+    const open = { oneOf: branches() } as JSONSchema
+    const both = { a: 1, b: 1 }
+    const gate = (value: unknown, schema: JSONSchema) =>
+      agentContract({ app: schema }).check('app', value, { root: 'app', proposed: value }) === true
+    setPredicateEvaluator(() => true)
+    expect([validate(both, open), gate(both, open)]).toEqual([false, false])
+    // an evaluator that can't judge and doesn't say so: two matches look like one
+    setPredicateEvaluator(() => false)
+    expect([validate(both, open), gate(both, open)]).toEqual([true, true])
+    // the documented limits of that, and the workaround
+    expect(validate({}, open)).toBe(false)
+    expect(validate(both, { oneOf: branches({ additionalProperties: false }) } as JSONSchema)).toBe(false)
+    // one that says so
+    setPredicateEvaluator((_source, _value, scope) => {
+      scope!.refused = 'out of fuel'
+      return false
+    })
+    expect([validate(both, open), gate(both, open)]).toEqual([false, false])
+  })
+
   test('checkExamples: an entry nothing judged proves nothing, so it is unverifiable', () => {
     setPredicateEvaluator(bySource)
     const reasons = ['root: Not judged by its $predicate: no engine for it']

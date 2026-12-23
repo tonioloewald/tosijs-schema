@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 **Several small BREAKING changes, all toward correctness:** `format: 'date-time'`
 now checks the UTC offset, and three cases that accepted something they
-shouldn't are closed. See README "Upgrading → To 1.15.0".
+shouldn't are closed. See README "Upgrading → To 1.15.0". If you use a
+`$predicate` inside a `oneOf`, read the first entry under Fixed.
 
 **Licence: Apache-2.0 from this version; earlier versions remain MIT.** Docs
 and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
@@ -64,18 +65,27 @@ and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
 
 ### Fixed
 
-- **A `$predicate` the evaluator could not judge is no longer an ordinary "no"**
-  (board #5796, #5797, patch from tjs-lang). An evaluator is now called as
-  `(source, value, scope)`, with one `PredicateScope` per validation. Setting
-  `scope.refused` to a reason makes the whole validation `false`, reported as
-  `Not judged by its $predicate: <reason>`. Until now it could only answer
-  `false`, like a predicate that ran and said no.
-  **This takes effect only with an evaluator that sets `scope.refused`, so
-  update yours together with this library.** An evaluator that takes two
-  arguments behaves as before; one with a third parameter of its own now
-  receives the scope there.
-  `filter` returns such a case as an `Error`, and never strips against another
-  branch instead.
+- **A `oneOf` could accept a value matching two of its branches** when one of
+  them carried a `$predicate` the evaluator could not judge (board #5796,
+  #5797, patch from tjs-lang). This is a fail-open. Affected: 1.8.0–1.14.0, in
+  `validate`, `filter` and `agentContract`.
+  - **What happened:** an evaluator could only answer `false` when it had not
+    judged a value (an untrusted source, or out of fuel on a large value). The
+    `oneOf` counted that as a branch that did not match, so two matches looked
+    like one.
+  - **What it let through:** only a value that fully satisfies another branch
+    of the same `oneOf`. A value matching no branch was still refused, and so
+    was an unjudged `$predicate` outside a `oneOf`. An `anyOf` is not affected.
+  - **The fix needs both halves.** An evaluator is now called as
+    `(source, value, scope)`, with one `PredicateScope` per validation. Setting
+    `scope.refused` to a reason makes the whole validation `false`, reported as
+    `Not judged by its $predicate: <reason>`, and `filter` returns an `Error`.
+    **An evaluator that doesn't set it leaves the case open, and tjs-lang
+    through 0.14.7 doesn't.** Until yours does, use `anyOf`, or make the
+    branches exclusive by structure (a `const` discriminator, or
+    `additionalProperties: false`).
+  - An evaluator that takes two arguments behaves as before. One with a third
+    parameter of its own now receives the scope there.
 - **`checkExamples` reports an entry nothing judged as `unverifiable`,** with
   the reason. A `$counterexamples` entry would otherwise have looked refused by
   the schema.
