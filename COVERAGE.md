@@ -110,7 +110,7 @@ All files        |   99.77 |   99.70 |
 | Floating-point step | ✅ Covered | 3 | Tolerance-based (`1e-10`) |
 | Error callbacks | ✅ Covered | 6+ | Path reporting |
 | Stride optimization | ✅ Covered | 8 | Arrays and objects |
-| `strict` mode | ✅ Covered | 5 | Disables sampling, enforces maxProperties |
+| `strict` option | ✅ Covered | 8 | Defaults to true; only `false` samples |
 | `fullScan` option | ✅ Covered | 4 | Deprecated alias for `strict` |
 
 ### Filter (`filter()`)
@@ -200,7 +200,7 @@ Compile-time type checking via `@ts-expect-error` in `inference.types.ts`:
 - [x] Empty arrays
 - [x] Sparse arrays (undefined slots)
 - [x] Array-like objects rejected
-- [x] Stride optimization for large arrays (>97 items)
+- [x] Stride optimization for large arrays (194+ items, `strict: false`)
 - [x] First/last element always checked
 
 ### Object
@@ -208,7 +208,7 @@ Compile-time type checking via `@ts-expect-error` in `inference.types.ts`:
 - [x] `Object.create(null)` objects
 - [x] Inherited properties ignored
 - [x] Combined `properties` + `additionalProperties`
-- [x] Stride optimization for large records (>97 keys)
+- [x] Stride optimization for large records (194+ keys, `strict: false`)
 - [x] `maxProperties` in strict mode
 
 ### Complex Unions
@@ -225,18 +225,12 @@ Compile-time type checking via `@ts-expect-error` in `inference.types.ts`:
 
 ## Validation Modes
 
-| Mode | Stride Sampling | `maxProperties` | Use Case |
-|------|-----------------|-----------------|----------|
-| **Default** | ✅ Enabled (O(1)) | ❌ Skipped | High-throughput APIs, trusted data |
-| **`strict: true`** | ❌ Disabled (O(n)) | ✅ Enforced | Critical validation, untrusted input |
+| Mode | Items checked | Use Case |
+|------|---------------|----------|
+| **Default** | every item, O(n) | anything |
+| **`strict: false`** | 97–145 of a collection of 194+, O(1) | large data you already trust |
 
-```typescript
-// Default: fast, statistical sampling
-validate(data, schema)
-
-// Strict: full validation, all constraints
-validate(data, schema, { strict: true })
-```
+`minProperties`/`maxProperties` are enforced in both.
 
 ---
 
@@ -244,9 +238,9 @@ validate(data, schema, { strict: true })
 
 | Decision | Rationale |
 |----------|-----------|
-| **`maxProperties` skipped by default** | Counting properties is O(n), negating stride optimization benefits. Enforced in `strict` mode. Schema still contains the constraint for OpenAPI/documentation consumers. |
+| **Every item checked by default (v1.16.0)** | A caller who writes `validate` expects a check, not a sample. |
 | **`additionalProperties: false` enforced (since v1.5.0)** | Unknown keys (including prototype-named ones) are refused. Previously skipped by a falsy-check bug; use `filter()` for lenient intake that strips extras. |
-| **Stride sampling (97)** | Prime number avoids patterns. Checks ~1% of large arrays/objects while always verifying first and last items. |
+| **Sampling is opt-in** | `{ strict: false }` checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last. |
 | **`fullScan` deprecated** | Renamed to `strict` for clarity. `fullScan` still works as alias. |
 
 ---

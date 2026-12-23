@@ -1119,10 +1119,10 @@ describe('contractValidator — the per-value twin (board #4318)', () => {
     expect(message({ qty: 'x' }, s.object({ qty: s.number }))).toBe('qty: Expected number')
   })
 
-  test('it scans in full, where validate samples', () => {
+  test('it scans in full', () => {
     const list = { type: 'array', items: { type: 'number' } }
     const bad = unsampledBadArray()
-    expect(validate(bad, list as any)).toBe(true) // the trap this exists for
+    expect(validate(bad, list as any, { strict: false })).toBe(true) // what a sample misses
     expect(message(bad, list)).toBe('3: Expected number')
   })
 
