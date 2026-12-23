@@ -231,7 +231,8 @@ export interface JSONSchema {
  * Evaluates a `$predicate` source against a value. Registered by a consumer that
  * has a predicate engine (e.g. `tjs-lang`'s `createPredicateEvaluator()`), so
  * this library carries no such dependency. Must fail closed (return `false`) on
- * an unverifiable/unsafe source rather than throw.
+ * an unverifiable/unsafe source rather than throw, and can say that it did not
+ * judge the value through its {@link PredicateScope}.
  */
 export type PredicateEvaluator = (
   source: string,
@@ -240,14 +241,22 @@ export type PredicateEvaluator = (
 ) => boolean
 
 /**
- * One object per top-level validation, handed to every evaluator call that validation makes, its
- * union branches included. An evaluator may keep in it (or keyed by it) whatever it prepared, and
- * sets `refused` to a reason when it did not judge the value: that is an answer about the whole
- * validation, which is then false, and not about one branch of a union.
+ * One object per top-level validation, handed to every evaluator call that
+ * validation makes, its union branches included. An evaluator may keep in it
+ * (or keyed by it) whatever it prepared, and sets `refused` to a reason when it
+ * did not judge the value. That is an answer about the whole validation, which
+ * is then false, and not about one branch of a union: `onError` gets
+ * `Not judged by its $predicate: <reason>` at the node, or at the outermost
+ * union when the node is inside a branch.
+ *
+ * {@link filter} runs several validations (each branch trial has its own
+ * stripped candidate), so each has its own scope.
  */
 export interface PredicateScope {
   refused?: string
 }
+
+const NOT_JUDGED = 'Not judged by its $predicate: '
 
 let predicateEvaluator: PredicateEvaluator | null = null
 
@@ -799,7 +808,8 @@ export function validateResolved(
   val: any,
   schema: any,
   opts?: ValidateOptions | ErrorHandler,
-  scope: PredicateScope = {}
+  // only an evaluator reads it, so without one there is nothing to allocate
+  scope: PredicateScope | undefined = predicateEvaluator ? {} : undefined
 ): boolean {
   const onError = typeof opts === 'function' ? opts : opts?.onError
   const fullScan = typeof opts === 'object' ? (opts?.strict ?? opts?.fullScan ?? false) : false
@@ -810,8 +820,6 @@ export function validateResolved(
     if (onError) onError(path.join('.') || 'root', msg)
     return false
   }
-  const refused = () => scope.refused !== undefined
-  const notJudged = () => err(`Not judged by its $predicate: ${scope.refused}`)
 
   const walk = (v: any, s: any): boolean => {
     // boolean schemas (standard JSON Schema): true accepts everything,
@@ -828,7 +836,7 @@ export function validateResolved(
           matched = true
           break
         }
-        if (refused()) return notJudged()
+        if (scope?.refused !== undefined) return err(NOT_JUDGED + scope.refused)
       }
       if (!matched) return err('Union mismatch')
       // anyOf is a constraint, not the whole schema — sibling keywords
@@ -847,7 +855,7 @@ export function validateResolved(
           matches++
           if (matches > 1) break // already too many
         }
-        if (refused()) return notJudged()
+        if (scope?.refused !== undefined) return err(NOT_JUDGED + scope.refused)
       }
       if (matches !== 1) return err(`oneOf: matched ${matches} branches, need exactly 1`)
       // like anyOf, a constraint not the whole schema — siblings still apply
@@ -917,7 +925,7 @@ export function validateResolved(
     // and everything above still applies (progressive enhancement).
     if (s.$predicate && predicateEvaluator) {
       const ok = predicateEvaluator(s.$predicate, v, scope)
-      if (refused()) return notJudged()
+      if (scope?.refused !== undefined) return err(NOT_JUDGED + scope.refused)
       if (!ok) return err('Predicate mismatch')
     }
 

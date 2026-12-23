@@ -15,6 +15,7 @@ import {
   ENFORCED_KEYWORDS,
   type JSONSchema,
   type Base,
+  type PredicateScope,
 } from './schema.js'
 import { compilePattern } from './formats.js'
 
@@ -425,6 +426,53 @@ export function unenforcedKeywords(schema: SchemaLike): string[] {
   return unenforced(s)
 }
 
+/** `true`, or why not. The seams are `true | Error`, so an internal throw (a
+ * malformed schema, a throwing evaluator) fails CLOSED as a reason. */
+const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): true | string => {
+  const reasons: string[] = []
+  try {
+    return (
+      validateResolved(value, schema, {
+        strict,
+        onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`),
+      }) || reasons.join('; ')
+    )
+  } catch (e) {
+    return `internal validation error: ${(e as Error).message}`
+  }
+}
+
+/**
+ * The twin of {@link agentContract} for a per-value plug such as tosijs's
+ * `setContractValidator(contractValidator)`: judge ONE value against one
+ * schema and answer `true`, or an `Error` whose message is the reason.
+ *
+ * `validate` is the wrong function to hand such a plug: it answers a bare
+ * boolean, SAMPLES collections over 97 items, and ignores keywords it does
+ * not enforce. This always scans in full, never throws, and refuses what
+ * `agentContract` refuses at construction. There is no construction step
+ * here, so those come back as an `Error` for EVERY value: a schema with
+ * anything in {@link unenforcedKeywords}, and one carrying `$predicate` while
+ * no evaluator is registered.
+ */
+export const contractValidator = (value: unknown, schema: SchemaLike): true | Error => {
+  try {
+    const plain = toPlain(schema)
+    const dead = unenforced(plain)
+    if (dead.length > 0) {
+      return new Error(`schema uses keyword(s) validate does not enforce — ${dead.join(', ')}`)
+    }
+    if (hasPredicate(plain) && getPredicateEvaluator() == null) {
+      return new Error('schema carries a $predicate but no evaluator is registered')
+    }
+    const verdict = judge(value, plain, true)
+    return verdict === true ? true : new Error(verdict)
+  } catch (e) {
+    // a schema the walks themselves can't survive (cyclic, a throwing getter)
+    return new Error(`internal validation error: ${(e as Error).message}`)
+  }
+}
+
 /**
  * Build an {@link AgentContract} over a map of root path → schema (builders
  * or plain JSON Schema). Judges every proposal against the whole-root schema,
@@ -640,23 +688,10 @@ export const agentContract = (
             `a $predicate but no evaluator is registered; the gate would fail open`
         )
       }
-      const reasons: string[] = []
-      let ok: boolean
-      try {
-        ok = validateResolved(proposal.proposed, schema, {
-          strict,
-          onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`),
-        })
-      } catch (e) {
-        // the seam is true | Error — an internal throw (malformed schema
-        // smuggled past construction, a throwing evaluator) fails CLOSED
-        return new Error(
-          `contract violation at ${at} — internal validation error: ${(e as Error).message}`
-        )
-      }
-      return ok
+      const verdict = judge(proposal.proposed, schema, strict)
+      return verdict === true
         ? true
-        : new Error(`contract violation at ${at} — ${reasons.join('; ')}`)
+        : new Error(`contract violation at ${at} — ${verdict}`)
     },
     describe: () => {
       // per-root clone into a fresh plain object; a '__proto__' root must
@@ -684,9 +719,9 @@ export interface ExampleFinding {
   /**
    * `rejected` — an example its own schema refuses (a lying spec);
    * `accepted` — a counterexample the gate lets through;
-   * `unverifiable` — an example or counterexample that passes structurally
-   * but the node carries a `$predicate` and no evaluator is registered, so
-   * the computational half went unchecked — register an evaluator to settle it
+   * `unverifiable` — the computational half went unchecked: the entry passes
+   * structurally but a `$predicate` applies and no evaluator is registered, or
+   * the evaluator did not judge the value (`reasons` says why)
    */
   problem: 'rejected' | 'accepted' | 'unverifiable'
   reasons?: string[]
@@ -743,12 +778,18 @@ export function checkExamples(schemaOrBuilder: SchemaLike): ExampleFinding[] {
     if (Array.isArray(s.examples)) {
       s.examples.forEach((example: unknown, index: number) => {
         const reasons: string[] = []
+        const scope: PredicateScope = {}
         let ok: boolean
         try {
-          ok = validateResolved(example, s, {
-            strict: true,
-            onError: (p, m) => void reasons.push(`${p}: ${m}`),
-          })
+          ok = validateResolved(
+            example,
+            s,
+            {
+              strict: true,
+              onError: (p, m) => void reasons.push(`${p}: ${m}`),
+            },
+            scope
+          )
         } catch (e) {
           ok = false
           reasons.push(`internal validation error: ${(e as Error).message}`)
@@ -758,7 +799,7 @@ export function checkExamples(schemaOrBuilder: SchemaLike): ExampleFinding[] {
             schemaPath: at,
             kind: 'example',
             index,
-            problem: 'rejected',
+            problem: scope.refused === undefined ? 'rejected' : 'unverifiable',
             reasons,
           })
         } else if (getPredicateEvaluator() == null && nodeHasPredicate()) {
@@ -775,13 +816,32 @@ export function checkExamples(schemaOrBuilder: SchemaLike): ExampleFinding[] {
     }
     if (Array.isArray(s.$counterexamples)) {
       s.$counterexamples.forEach((counter: unknown, index: number) => {
+        const reasons: string[] = []
+        const scope: PredicateScope = {}
         let passes: boolean
         try {
-          passes = validateResolved(counter, s, { strict: true })
+          passes = validateResolved(
+            counter,
+            s,
+            {
+              strict: true,
+              onError: (p, m) => void reasons.push(`${p}: ${m}`),
+            },
+            scope
+          )
         } catch {
           passes = false // a throw is a refusal — the counterexample held
         }
-        if (passes) {
+        if (scope.refused !== undefined) {
+          // refused because nothing judged it, which proves nothing about the gate
+          findings.push({
+            schemaPath: at,
+            kind: 'counterexample',
+            index,
+            problem: 'unverifiable',
+            reasons,
+          })
+        } else if (passes) {
           const unverifiable =
             getPredicateEvaluator() == null && nodeHasPredicate()
           findings.push({

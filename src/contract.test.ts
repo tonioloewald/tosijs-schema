@@ -3,11 +3,12 @@ import { s, validate, setPredicateEvaluator, ENFORCED_KEYWORDS } from './schema'
 import {
   agentContract,
   checkExamples,
+  contractValidator,
   unenforcedKeywords,
   KEYWORD_SHAPES,
   CONSTRAINT_DOMAINS,
 } from './contract'
-import { unsampledBadArray } from './test-helpers'
+import { unsampledBadArray, standInEvaluator } from './test-helpers'
 
 const orderSchema = {
   type: 'object',
@@ -361,7 +362,7 @@ describe('agentContract — the blessed seam adapter', () => {
     expect(closed).toBeInstanceOf(Error)
     expect((closed as Error).message).toContain('no evaluator is registered')
     // with an evaluator, the predicate settles it
-    const prev = setPredicateEvaluator((source, value) => (0, eval)(source)(value))
+    const prev = setPredicateEvaluator(standInEvaluator)
     try {
       expect(gate.check('app.n', 5, { root: 'app.n', proposed: 5 })).toBeInstanceOf(Error)
       expect(gate.check('app.n', 500, { root: 'app.n', proposed: 500 })).toBe(true)
@@ -719,10 +720,7 @@ describe('checkExamples — the spec proves itself at definition time', () => {
       $predicate: '(cart) => cart.length >= 3',
       $counterexamples: [[1], [1, 2, 3]],
     }
-    const prev = setPredicateEvaluator((source, value) =>
-      // stand-in engine for the test; real consumers register e.g. tjs-lang
-      (0, eval)(source)(value)
-    )
+    const prev = setPredicateEvaluator(standInEvaluator)
     try {
       const findings = checkExamples(carted)
       // [1] is now genuinely refused; [1,2,3] passes and is a real finding
@@ -1105,6 +1103,75 @@ describe('checkExamples traversal + predicate reachability (v1.13.0)', () => {
       expect(checkExamples(schema)).toEqual([
         { schemaPath: 'root', kind: 'counterexample', index: 0, problem: 'accepted' },
       ])
+    }
+  })
+})
+
+describe('contractValidator — the per-value twin (board #4318)', () => {
+  const message = (value: unknown, schema: any) => {
+    const verdict = contractValidator(value, schema)
+    return verdict instanceof Error ? verdict.message : verdict
+  }
+
+  test('true, or an Error carrying the path and the reason', () => {
+    expect(contractValidator(1, { type: 'number' })).toBe(true)
+    expect(message('x', { type: 'number' })).toBe('root: Expected number')
+    expect(message({ qty: 'x' }, s.object({ qty: s.number }))).toBe('qty: Expected number')
+  })
+
+  test('it scans in full, where validate samples', () => {
+    const list = { type: 'array', items: { type: 'number' } }
+    const bad = unsampledBadArray()
+    expect(validate(bad, list as any)).toBe(true) // the trap this exists for
+    expect(message(bad, list)).toBe('3: Expected number')
+  })
+
+  test('it refuses what agentContract refuses at construction, for every value', () => {
+    const refused: [string, any, string][] = [
+      ['an unenforced keyword', { type: 'number', allOf: [{ minimum: 5 }] }, 'root.allOf'],
+      ['a nested one', { type: 'object', properties: { a: { $ref: '#/x' } } }, 'root.properties.a.$ref'],
+      ['a typo', { type: 'number', minumum: 5 }, 'root.minumum'],
+      ['a stray schema key', { type: 'number', schema: true }, 'root.schema'],
+      ['an unenforced format', { type: 'string', format: 'hostname' }, "root.format:'hostname'"],
+      ['not a schema', null, 'root (not a schema)'],
+    ]
+    for (const [what, schema, where] of refused) {
+      expect([what, message(1, schema)]).toEqual([what, expect.stringContaining(where)])
+      expect(() => agentContract({ app: schema })).toThrow(where)
+    }
+    expect(contractValidator(1, true)).toBe(true) // boolean schemas are enforced
+    expect(message(1, false)).toBe('root: Schema forbids value')
+  })
+
+  test('a $predicate needs an evaluator, and one that did not judge is a refusal', () => {
+    const schema = { type: 'number', $predicate: '(n) => n > 0' }
+    const prev = setPredicateEvaluator(null)
+    try {
+      expect(message(1, schema)).toBe('schema carries a $predicate but no evaluator is registered')
+      setPredicateEvaluator(standInEvaluator)
+      expect(contractValidator(1, schema)).toBe(true)
+      expect(message(-1, schema)).toBe('root: Predicate mismatch')
+      setPredicateEvaluator((_source, _value, scope) => {
+        scope!.refused = 'out of fuel'
+        return true
+      })
+      expect(message(1, schema)).toBe('root: Not judged by its $predicate: out of fuel')
+    } finally {
+      setPredicateEvaluator(prev)
+    }
+  })
+
+  test('it never throws', () => {
+    const cyclic: any = { type: 'array' }
+    cyclic.items = cyclic
+    expect(contractValidator([], cyclic)).toBeInstanceOf(Error)
+    const hostile = { get type() { throw new Error('boom') } }
+    expect(message(1, hostile)).toContain('internal validation error: boom')
+    const prev = setPredicateEvaluator(() => { throw new Error('exploded') })
+    try {
+      expect(message(1, { type: 'number', $predicate: 'x' })).toBe('internal validation error: exploded')
+    } finally {
+      setPredicateEvaluator(prev)
     }
   })
 })

@@ -9,7 +9,7 @@ import {
   ENFORCED_KEYWORDS,
   type Infer,
 } from './schema'
-import { unsampledBadArray } from './test-helpers'
+import { unsampledBadArray, standInEvaluator } from './test-helpers'
 
 // oneOf emits a one-time cost warning; keep it out of test output except where
 // a test explicitly asserts it.
@@ -473,7 +473,7 @@ describe('Algebra', () => {
   })
 
   test('every ENFORCED_KEYWORD is demonstrably enforced (drift test)', () => {
-    const prev = setPredicateEvaluator((src, v) => (0, eval)(src)(v))
+    const prev = setPredicateEvaluator(standInEvaluator)
     try {
       // keyword → [schema, passing value, failing value]
       const table: Record<string, [any, any, any]> = {
