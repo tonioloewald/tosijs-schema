@@ -374,9 +374,38 @@ describe('Format validator edge cases', () => {
       expect(validate('2020-01-01T10:99:00Z', dt)).toBeFalse() // minute > 59
       expect(validate('2020-01-01T10:00:61Z', dt)).toBeFalse() // second > 60
       expect(validate('2020-01-01T10:00Z', dt)).toBeFalse() // seconds required
-      // a leap second (`:60`) is legal only at 23:59, per ajv-formats
+      // a leap second (`:60`) is legal only at 23:59 UTC, per ajv-formats
       expect(validate('2016-12-31T23:59:60Z', dt)).toBeTrue()
       expect(validate('2020-01-01T10:00:60Z', dt)).toBeFalse()
+    })
+
+    test('date-time bounds the UTC offset to 00-23 hours and 00-59 minutes (#13)', () => {
+      const dt = s.datetime
+      expect(validate('1990-12-31T15:59:59-24:00', dt)).toBeFalse()
+      expect(validate('2020-01-01T10:00:00+24:00', dt)).toBeFalse()
+      expect(validate('1990-12-31T10:00:00+10:60', dt)).toBeFalse()
+      expect(validate('2020-01-01T10:00:00+23:59', dt)).toBeTrue()
+      expect(validate('2020-01-01T10:00:00-23:59', dt)).toBeTrue()
+      expect(validate('2020-01-01T10:00:00-00:00', dt)).toBeTrue()
+    })
+
+    test('a leap second is judged at 23:59 UTC, not local time (#13)', () => {
+      const dt = s.datetime
+      expect(validate('1998-12-31T15:59:60.123-08:00', dt)).toBeTrue()
+      expect(validate('1998-12-31T23:59:60-08:00', dt)).toBeFalse()
+      expect(validate('1999-01-01T00:29:60+00:30', dt)).toBeTrue() // UTC is the day before
+      // against an independent oracle: Date's own UTC conversion of the :59 before it
+      let accepted = 0
+      for (const offset of ['Z', '+00:00', '+05:30', '-08:00', '+14:00', '-00:01', '+23:59', '-23:59']) {
+        for (let min = 0; min < 1440; min++) {
+          const hhmm = new Date(min * 60_000).toISOString().slice(11, 16)
+          const utc = new Date(`2016-12-31T${hhmm}:59${offset}`).toISOString().slice(11, 16)
+          const ok = validate(`2016-12-31T${hhmm}:60${offset}`, dt)
+          if (ok !== (utc === '23:59')) throw new Error(`${hhmm}:60${offset} is ${utc}:60 UTC, got ${ok}`)
+          if (ok) accepted++
+        }
+      }
+      expect(accepted).toBe(8) // exactly one minute of the day per offset
     })
 
     test('format: date is RFC 3339 full-date (day-in-month enforced)', () => {
