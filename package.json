@@ -36,6 +36,7 @@
   "files": [
     "dist",
     "CHANGELOG.md",
+    "UPGRADING.md",
     "llms.txt",
     "LICENSE-CONTENT",
     "LICENSE-LOGOS",

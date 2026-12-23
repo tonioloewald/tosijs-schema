@@ -7,8 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [1.16.0] — 2026-12-23
 
-**BREAKING: `validate` and `filter` check every item by default.** See README
-"Upgrading → To 1.16.0" and the
+**BREAKING: `validate` and `filter` check every item by default.** See
+[UPGRADING.md](./UPGRADING.md) and the
 [decision record](https://github.com/tonioloewald/tosijs-schema/blob/main/DECISIONS.md).
 
 ### Changed — BREAKING
@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Docs
 
+- The upgrade notes moved from the README to `UPGRADING.md`, which ships in the
+  package. The README now opens with installation and the quick start.
 - The documentation called sampling O(1). That holds for `validate` on an
   array. A sampled dictionary still lists its keys, and `filter` always copies.
 

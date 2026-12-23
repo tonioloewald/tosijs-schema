@@ -1,202 +1,47 @@
 # tosijs-schema
 
-[npm](https://www.npmjs.com/package/tosijs-schema) | [github](https://github.com/tonioloewald/tosijs-schema) | [discord](https://discord.gg/ramJ9rgky5) | [examples](./examples.md)
+[npm](https://www.npmjs.com/package/tosijs-schema) | [github](https://github.com/tonioloewald/tosijs-schema) | [discord](https://discord.gg/ramJ9rgky5) | [examples](https://github.com/tonioloewald/tosijs-schema/blob/main/examples.md)
 
 [![npm](https://badge.fury.io/js/tosijs-schema.svg)](https://www.npmjs.com/package/tosijs-schema)
 [![size](https://deno.bundlejs.com/?q=tosijs-schema&badge=)](https://bundlejs.com/?q=tosijs-schema&badge=)
 
 A **schema-first** validation library. Define schemas, infer TypeScript types, validate efficiently.
 
-## Versioning & stability
+Your schemas are plain JSON Schema: store them, send them, or hand them to an LLM. No dependencies, no code generation, no `eval`.
 
-**Validation getting *stricter* is a breaking change**, and we treat it as one — even though semver's letter would call it additive. A validator that starts rejecting data it used to accept fails a consumer's next `npm install` with no change on their side, which is indistinguishable from a break from where they sit. So, for this library:
+> **Upgrading?** 1.16.0 is a breaking release: `validate` and `filter` now check every item of a long list, where they used to sample. [What to change](./UPGRADING.md).
 
-- **Tightening** (enforcing something previously ignored, closing a hole) is called out as **BREAKING** in the [CHANGELOG](./CHANGELOG.md) with a migration note, and lands in a release the changelog marks as breaking. This project carries breaking changes in **minor** bumps (it is past 1.0 but still fast-moving); the changelog is the source of truth for what broke, not the version letter.
-- **Loosening** (accepting more, a new opt-in) and **new API** are **patches by default** — a new export or a small additive feature does not earn a minor just for being technically additive. A **minor** is a *coherent body* of work landing together (what the patches were building toward), or a breaking change.
-- **Adding a required member to an exported interface a consumer might implement** (e.g. `AgentContract`) is **breaking** for implementers, whose code stops compiling, even though callers only gain an API. Such members ship optional first, or in a breaking release. (1.9.1 added a required `AgentContract.affectedRoots` in a patch, which is the case that taught this.)
-- We **deprecate before we remove**, and keep a migration table in the CHANGELOG — which ships in the npm tarball, so it's reachable from what you installed.
+## Installation
 
-**Why we break toward correctness rather than hold compatibility:** a schema validator that accepts data the spec rejects — or that leaves a declared constraint unenforced — is wrong in a way that quietly corrupts everything downstream (schemas that don't travel, gates that don't gate). We'd rather refuse that data loudly, in a documented release, than carry the incorrectness forward. The one distinction we hold: a **fail-open** fix (the old behavior was a hole) is never softened with a "legacy-loose" option — that would just be an opt-in to the bug; a **spec-conformance** tightening is the kind we'd consider a flag for if there were ever demand.
+```bash
+npm install tosijs-schema
+```
 
-Pin an exact version (or use a lockfile) if you cannot absorb a validation change on install. Each breaking release has an "Upgrading" section below and a changelog entry naming exactly what changed.
+Needs an ES2020 runtime (any current browser, Node 14+, Bun, Deno). The published types use `ReadonlySet`, so a TypeScript consumer needs `lib` ES2015 or later, which every non-ES5 `target` already includes. The release smoke test typechecks a consumer at `target: es2020` with `skipLibCheck` off.
 
-## Upgrading
+## Quick Start
 
-### To 1.16.0 (from 1.15.x) — `validate` and `filter` check every item by default
+```typescript
+import { s, validate, type Infer } from 'tosijs-schema'
 
-Until now an array or dictionary of 194 or more items was *sampled* unless you passed `{ strict: true }`, so one bad item in a long list usually passed. Now everything is checked unless you ask for a sample. `agentContract` always worked this way.
+// Define schema
+const User = s.object({
+  id: s.integer,
+  email: s.email,
+  role: s.enum(['admin', 'user']),
+  tags: s.array(s.string).optional,
+})
 
-| Call | ≤ 1.15.0 | 1.16.0 |
-| --- | --- | --- |
-| `validate(data, schema)`, `filter(data, schema)`, `User.validate(data)`, 194+ items | sampled | **every item** |
-| the same with an `onError` callback, or options without `strict` | sampled | **every item** |
-| `{ strict: true }` | every item | unchanged |
-| `{ strict: false }` | sampled | unchanged |
-| `{ strict: 0 }`, `{ strict: null }`, `{ strict: '' }` (from a parsed config, say) | sampled | **every item** |
+// Infer TypeScript type
+type User = Infer<typeof User>
 
-**What you may see:** data that passed before can fail, because a bad item was never looked at; and `validate` on a large collection now takes time proportional to its size. Expect roughly 0.1–0.4 ms per 1,000 small objects, depending on the runtime and how warm it is, and about 0.8 ms per 1,000 for `filter`, which has always copied everything. Anything you attach to an item runs once per item: a `$predicate` on the items of a 100,000-item list was called 98 times and is now called 100,000 times. Collections of 193 items or fewer behave exactly as before.
+// Validate
+validate(data, User) // returns boolean
 
-`filter` can also *keep* keys it used to drop. On a list of 194 or more rows inside an `anyOf`/`oneOf`, it could pick a branch from a sample of the rows, then strip every row to that branch. It now looks at all of them.
-
-**Migration:** nothing, for most code. Where you want the old speed on large data you already trust, say so: `validate(data, schema, { strict: false })`. For data you don't trust, put `maxItems` or `maxProperties` in the schema to cap the work. You can drop `{ strict: true }`, or keep it for older versions: on 1.5.0–1.15.x it gives you this behavior. On anything older, upgrade, because `strict` was ignored before 1.2.0 and didn't reach inside unions until 1.5.0.
-
-**If two copies of this library are installed,** the default belongs to the copy that does the checking. `User.validate(data)` runs the copy that built `User`, so a schema built by an older one still samples; `validate(data, User)` from 1.16.0 checks every item whoever built it.
-
-### To 1.15.0 (from 1.14.x) — `date-time` reads the offset; three small tightenings
-
-**`date-time`.** `format: 'date-time'` (`s.datetime`) ignored the UTC offset it matched. It is now part of the check ([#13](https://github.com/tonioloewald/tosijs-schema/issues/13)):
-
-| Value under `format: 'date-time'` | ≤ 1.14.0 | 1.15.0 |
-| --- | --- | --- |
-| `2020-01-01T10:00:00+24:00` (offset hour over 23) | pass | **fail** |
-| `1990-12-31T10:00:00+10:60` (offset minute over 59) | pass | **fail** |
-| `1998-12-31T23:59:60-08:00` (a leap second at 07:59 UTC) | pass | **fail** |
-| `1998-12-31T15:59:60-08:00` (a leap second at 23:59 UTC) | fail | **pass** |
-
-This affects almost nobody: no real time zone has such an offset, and no real leap second falls outside 23:59 UTC. A value that now fails is malformed, so correct it at its source. `inferSchema(…, { formats: true })` uses the same check, so a column holding one is no longer labelled `date-time`.
-
-**The rest.** Each of these used to accept something it shouldn't:
-
-| Case | ≤ 1.14.0 | 1.15.0 | If you hit it |
-| --- | --- | --- | --- |
-| `undefined` against `{ enum: ['a'] }` with no `type` | pass | **fail** | list `undefined`, or leave the key out |
-| a `$predicate` evaluator that answers something truthy but not `true` (a Promise, say) | pass | **fail** | return `true`; an `async` evaluator never worked |
-| a schema in `agentContract` whose keyword is switched off by its value: `type: []`, `multipleOf: 0`, `$predicate: ''`, a `NaN` bound, a keyword set to `undefined` | constructs | **throws**, naming it | fix the value, or remove the keyword |
-
-Two changes you may notice without anything breaking. A `$predicate` now runs last, after the rest of its node, so a value that fails both reports the structural reason. And `agentContract` accepts `{ enum: [...] }` without a `type`, which it used to refuse.
-
-New: [`contractValidator`](#one-value-one-schema-contractvalidator), and a [scope](#predicate-computed-checks) that lets a `$predicate` evaluator say it did not judge a value. The licence is now [Apache-2.0](#licence); earlier versions remain MIT.
-
-### To 1.14.0 (from 1.13.x) — `filter` drops forbidden keys; `agentContract` parses paths
-
-Where `filter` can't fit the data to any `anyOf`/`oneOf` branch, it used to hand the data back with every key intact. With `skipValidation` that was the result you got, so a key that an `additionalProperties: false` beside the union forbids (`isAdmin`, say) came straight through. It now drops the keys that a schema beside the union forbids outright, including inside nested `properties` and `items`, and leaves everything else alone. Such a key can never validate, so no valid data is lost. `validate` is unchanged.
-
-| Case | ≤ 1.13.x | 1.14.0 |
-| --- | --- | --- |
-| `skipValidation`, no union branch fits, a key the union's siblings forbid | key **kept** | key **dropped** |
-| both `anyOf` and `oneOf` meet in one merge (an `anyOf` beside a `oneOf` whose branch has its own `anyOf`), data valid except for a forbidden key | **`Error`** | key dropped, data returned |
-
-**Migration:** if you read a forbidden key out of a `skipValidation` result, read it from the input instead; `filter` was never meant to return it. The second row is a loosening and needs nothing.
-
-`agentContract` now places writes with a path tokenizer instead of a string-prefix test ([the grammar](#agent-contracts)):
-
-| Case | ≤ 1.13.x | 1.14.0 |
-| --- | --- | --- |
-| a respelled root: `app["billing"].rate`, `["app"].billing`, root `app.billing` | **uncontracted**, so `check()` passed it unvalidated | contracted (refused without a proposal for `app.billing`) |
-| a selector where a root segment goes: `app[=billing].rate` | uncontracted | touches every root it might reach |
-| a malformed path: `a..b`, `a[`, `a[x]`, `a[0]b` | judged by prefix, usually uncontracted | `check()` → `Error` whatever `unknownPath` says; `affectedRoots()` throws `SyntaxError` |
-| a root outside the grammar: `''`, `list[0]`, `list.0`, `list[id=5]`, `/app/order`, `' app'` | constructed | **throws** at construction |
-
-**Migration:** contract the containing array rather than an element (`'app.list'`, not `'app.list[0]'`). Spell roots as dotted names. If an agent can send a malformed path, it now gets a refusal, which is what it should have got. If you build proposals with your own prefix test (as tosijs does), a respelled path now arrives without one and is refused; build them from `affectedRoots(path)` to get it accepted.
-
-### To 1.13.0 (from 1.12.x) — `filter` and unions
-
-`filter` now applies the keywords beside an `anyOf`/`oneOf`, as `validate` always has, so data it used to refuse or strip wrongly now filters correctly. That changes its output in two narrow ways when a schema has a union. `validate` is unchanged.
-
-| Case | ≤ 1.12.x | 1.13.0 |
-| --- | --- | --- |
-| a union beside `properties`, `additionalProperties` unset, data with an undeclared key | key kept | key **stripped**, the same as for an object without a union |
-| both `anyOf` and `oneOf`, invalid data, a key only the `oneOf` branch declares | key silently dropped, data returned | **`Error`**, as `oneOf`-only schemas already did |
-
-**Migration:** to keep undeclared keys, declare them or set `additionalProperties: true` (`.open`). For the second row, handle the `Error`, since the old result had silently dropped a field.
-
-Also new: types resolve under `moduleResolution: "nodenext"`. Before this release a TypeScript Node project got no types at all.
-
-### To 1.12.0 (from 1.11.x) — no more guessing what `validate` was handed
-
-`validate`, `filter` and `M.func` take a builder **or** a plain schema. Until now any object with a `schema` key was treated as a wrapper and replaced by that key's value, so a plain schema carrying a stray `schema` key (usually a `$schema` typo) validated **everything**. Builders are now branded, so detection is a fact, and a non-builder object with a `schema` key is **refused** as ambiguous instead of guessed at.
-
-| Second argument | ≤ 1.11.0 | 1.12.0 |
-| --- | --- | --- |
-| a builder (`s.object(…)`) or a plain schema | validates | unchanged |
-| `{ type:'object', required:['a'], schema:true }` (stray key) | **accept-all** | refused |
-| a wrapper, e.g. `{ name, strict, schema }` (the OpenAI `json_schema` envelope) | unwrapped to `schema` | refused |
-| `s.array({ type: 'string' })` (plain schema into a combinator) | built an array with **no `items`** (any elements pass) | throws, naming the argument |
-
-Refused means `validate` returns `false` (with an `onError` reason naming the problem), `filter` returns an `Error`, and `M.func` throws when you construct it — never a silent pass. The refusal applies only to the argument you pass; inside a schema tree a `schema` key is an ordinary unknown keyword and is ignored (as are all unknown keywords — `unenforcedKeywords()` lists them).
-
-**Migration:** pass the schema itself — `validate(data, envelope.schema)` rather than `validate(data, envelope)`. For a stray key, delete it. For a combinator, pass a builder (`s.string`, not `{ type: 'string' }`) — `s.array`, `s.object`, `s.record`, `s.tuple` and `s.union` now throw a `TypeError` naming the offending property or index. TypeScript callers can't hit this; JS, `as any` and deserialized config could. Builders from another installed copy of tosijs-schema still work (the brand is a `Symbol.for` registry symbol, and pre-brand builders are recognised by their `validate` method).
-
-### To 1.11.0 (from 1.10.x) — the fail-open sweep
-
-Four earlier releases each closed one member of this class as it was reported. This closes the rest together, so the migration is one read instead of four.
-
-| Case | ≤ 1.10.2 | 1.11.0 |
-| --- | --- | --- |
-| a **non-enumerable** own property vs `additionalProperties: false` | passes as though absent | **fails** |
-| a non-enumerable property under `additionalProperties: <schema>` | never validated | **validated** |
-| a non-enumerable property vs `min`/`maxProperties` | uncounted | **counted** |
-
-**Who this affects:** almost nobody validating JSON — `JSON.parse` cannot produce a non-enumerable property. It affects code validating **live JS objects**, which is what `agentContract` receives. The old behavior was that *no check happened*, so a new failure is a check that finally ran.
-
-**Migration:** for `Unexpected <key>`, strip the hidden property (`filter()` already drops them), declare it, or use `.open`.
-
-
-On cost: the enumeration change measured **10–20% faster** than the `for..in` + per-key `hasOwnProperty` loop it replaced (a 1000-key object under `additionalProperties`). One trade-off is real, though: `maxProperties` no longer short-circuits at `max + 1`, because a correct count has to include keys `for..in` skips — so a huge object with a small declared ceiling now enumerates once instead of stopping early.
-
-### To 1.10.0 (from 1.9.x) — one `agentContract` fail-open closed
-
-**Only affects `agentContract` construction.** `validate`, `filter` and `inferSchema` are unchanged.
-
-| Case | ≤ 1.9.0 | 1.10.0 |
-| --- | --- | --- |
-| a gate schema carrying a stray `schema` key | constructs — and becomes an **accept-all gate** | **throws** at construction |
-| `{ strict: 0 }` / `{ strict: '' }` (e.g. from a parsed config) | silently builds a **sampling** gate | **throws** |
-
-**Migration:** if construction throws naming `root.schema`, remove that key — it was never enforced. If it throws on `strict`, pass a real boolean.
-
-Also new (additive, from [#10](https://github.com/tonioloewald/tosijs-schema/issues/10)): `affectedRoots(path)` to ask which contracted roots a write touches, and `{ unknownPath: 'refuse' }` to make the fail-closed posture explicit — see [Agent Contracts](#agent-contracts).
-
-### To 1.9.0 (from 1.8.x) — closes a fail-open; `maxProperties` newly enforced
-
-`validate` now enforces **`maxProperties`** in its default (non-strict) path, which it previously *ignored* — a strict-only "ghost constraint" ([#9](https://github.com/tonioloewald/tosijs-schema/issues/9)). This is a validation tightening, so it's breaking:
-
-| Schema | ≤ 1.8.1 (default `validate`) | 1.9.0 |
-| --- | --- | --- |
-| `{ maxProperties: 1 }` on `{ a: 1, b: 2 }` | pass (ignored) | **fail** (too many props) |
-
-Only affects schemas that declare `maxProperties`. The check short-circuits at `max + 1`, so it's O(min(N, max+1)) — cheap for normal ceilings, and objects without the keyword are untouched. `{ strict: true }` and `agentContract` already enforced it, so anything gated through them is unchanged. **`filter()` shares this enforcement** — it re-validates its stripped result, so filtering an over-ceiling object against a `maxProperties` schema now returns an `Error` where 1.8.x returned the (still-over-ceiling) data (`filter` strips unknown keys, not surplus dictionary entries). If a schema was leaning on the old skip, drop the `maxProperties` keyword or raise the ceiling. Everything else is additive.
-
-### To 1.8.0 (from 1.7.x) — closes a fail-open; two keywords newly enforced
-
-`validate` now enforces **`oneOf`** and **`exclusiveMinimum`/`exclusiveMaximum`**, which it previously *ignored* (returning `true` for values they forbid — [#8](https://github.com/tonioloewald/tosijs-schema/issues/8)). This is a validation tightening, so it's breaking:
-
-| Schema | ≤ 1.7.0 | 1.8.0 |
-| --- | --- | --- |
-| `{ oneOf: [{type:'string'}] }` on `42` | pass (ignored) | **fail** (matches no branch) |
-| `{ exclusiveMinimum: 0 }` on `0` | pass (ignored) | **fail** |
-| a value matching **two** `oneOf` branches | pass | **fail** (oneOf = exactly one) |
-
-If you were relying on `oneOf` being a no-op, note it now has real exactly-one-match semantics (a value matching two branches is rejected — prefer `anyOf` for discriminated unions). New in this release: `unenforcedKeywords(schema)` to detect keywords still outside the enforced set, and `setWarnings(false)` to silence the `oneOf` cost warning. Everything else is additive.
-
-### To 1.7.0 (from 1.6.x) — one BREAKING validation change
-
-`format: 'date-time'` now enforces **RFC 3339** instead of `Date.parse`. Strings that aren't valid RFC 3339 date-times now fail — they were accepted before but a conforming validator (Ajv, etc.) always rejected them, so schemas carrying them never travelled.
-
-| Value under `format: 'date-time'` | ≤ 1.6.1 | 1.7.0 | Fix |
-| --- | --- | --- | --- |
-| `2020-01-01T10:00:00Z` | pass | pass | — |
-| `2020-01-01` (date only) | pass | **fail** | use the new `s.date` (`format: 'date'`) |
-| `2020-01-01 10:00:00` (space) | pass | **fail** | make it a `T`: `2020-01-01T10:00:00Z` |
-| `Jan 1 2020` | pass | **fail** | normalise to RFC 3339, or drop `format` |
-
-Also new: **`format: 'date'`** (RFC 3339 full-date) is now enforced — previously it was an ignored annotation, so a non-date string with `format: 'date'` now fails. And `inferSchema(…, { formats: true })` labels date-only columns `date` (not the invalid `date-time` 1.6.x emitted). Everything else is additive.
-
-### To 1.6.0 (from 1.5.x)
-
-Additive — nothing that validated before is rejected now. New: [`inferSchema`](#infer-a-schema-from-data), open objects (`.open`), and multi-type `type` arrays now validate as unions. Optional-but-recommended: if you `inferSchema`, note its output now carries `$inferred: true` at the root (pass `{ marker: false }` to omit).
-
-### To 1.5.0 (from 1.4.x) — BREAKING
-
-**1.5.0 makes `validate` enforce what your schemas already declared.** Several fail-open validator bugs were fixed, and data that previously slipped through is now refused:
-
-| Before (≤ 1.4.0) | 1.5.0+ | If you relied on the old behavior |
-| --- | --- | --- |
-| `additionalProperties: false` ignored — extra keys passed | extra keys rejected (incl. `constructor`, `__proto__`) | model open objects with **`.open`** or `s.record(s.any)`; or strip extras with `filter()` first |
-| `minItems`/`maxItems` ignored without an `items` schema | enforced | intended, no action |
-| `strict` didn't reach into `anyOf` branches | it does | intended, no action |
-
-This shipped as a minor (see policy above), which broke consumers whose schemas were *accidentally* open (they had no way to spell an intentionally-open object until `.open` in 1.6.0 — that gap is why it bit hard). If you can't adopt yet, pin `1.4.0`; note that pinning retains a known validation bypass, so treat it as a short migration window.
+// Get the JSON Schema
+console.log(User.schema)
+// { type: 'object', properties: { ... }, required: [...], additionalProperties: false }
+```
 
 ## Why Not Zod?
 
@@ -390,38 +235,6 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - Supply chain security matters (zero dependencies)
 - Schemas are data that flows through your system, not static configurations
 - You have large collections you already trust, and would rather sample them than check every item (`{ strict: false }`)
-
-## Installation
-
-```bash
-npm install tosijs-schema
-```
-
-Needs an ES2020 runtime (any current browser, Node 14+, Bun, Deno). The published types use `ReadonlySet`, so a TypeScript consumer needs `lib` ES2015 or later, which every non-ES5 `target` already includes. The release smoke test typechecks a consumer at `target: es2020` with `skipLibCheck` off.
-
-## Quick Start
-
-```typescript
-import { s, validate, type Infer } from 'tosijs-schema'
-
-// Define schema
-const User = s.object({
-  id: s.integer,
-  email: s.email,
-  role: s.enum(['admin', 'user']),
-  tags: s.array(s.string).optional,
-})
-
-// Infer TypeScript type
-type User = Infer<typeof User>
-
-// Validate
-validate(data, User) // returns boolean
-
-// Get the JSON Schema
-console.log(User.schema)
-// { type: 'object', properties: { ... }, required: [...], additionalProperties: false }
-```
 
 ## API
 
@@ -787,6 +600,23 @@ Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (Decemb
 | Sampling is opt-in, `{ strict: false }` | Checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last |
 | `maxProperties` enforced in every mode (v1.9.0) | O(N) in own keys, counting non-enumerable ones too (v1.11.0 — the earlier `max+1` short-circuit can't see keys `for..in` skips); only schemas that declare a count keyword pay it |
 | `additionalProperties: false` enforced (since v1.5.0) | Unknown keys are refused; previously a falsy-check bug skipped this — use `filter()` for lenient intake that strips extras instead |
+
+## Versioning & stability
+
+**Validation getting *stricter* is a breaking change**, and we treat it as one — even though semver's letter would call it additive. A validator that starts rejecting data it used to accept fails a consumer's next `npm install` with no change on their side, which is indistinguishable from a break from where they sit. So, for this library:
+
+- **Tightening** (enforcing something previously ignored, closing a hole) is called out as **BREAKING** in the [CHANGELOG](./CHANGELOG.md) with a migration note, and lands in a release the changelog marks as breaking. This project carries breaking changes in **minor** bumps (it is past 1.0 but still fast-moving); the changelog is the source of truth for what broke, not the version letter.
+- **Loosening** (accepting more, a new opt-in) and **new API** are **patches by default** — a new export or a small additive feature does not earn a minor just for being technically additive. A **minor** is a *coherent body* of work landing together (what the patches were building toward), or a breaking change.
+- **Adding a required member to an exported interface a consumer might implement** (e.g. `AgentContract`) is **breaking** for implementers, whose code stops compiling, even though callers only gain an API. Such members ship optional first, or in a breaking release. (1.9.1 added a required `AgentContract.affectedRoots` in a patch, which is the case that taught this.)
+- We **deprecate before we remove**, and keep a migration table in the CHANGELOG — which ships in the npm tarball, so it's reachable from what you installed.
+
+**Why we break toward correctness rather than hold compatibility:** a schema validator that accepts data the spec rejects — or that leaves a declared constraint unenforced — is wrong in a way that quietly corrupts everything downstream (schemas that don't travel, gates that don't gate). We'd rather refuse that data loudly, in a documented release, than carry the incorrectness forward. The one distinction we hold: a **fail-open** fix (the old behavior was a hole) is never softened with a "legacy-loose" option — that would just be an opt-in to the bug; a **spec-conformance** tightening is the kind we'd consider a flag for if there were ever demand.
+
+Pin an exact version (or use a lockfile) if you cannot absorb a validation change on install. Each breaking release has a section in [UPGRADING.md](./UPGRADING.md) and a changelog entry naming exactly what changed.
+
+## Upgrading
+
+[UPGRADING.md](./UPGRADING.md) says what to change for each breaking release, from 1.5.0 to now. It ships in the package.
 
 ## Test Coverage
 

@@ -56,12 +56,12 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
 - **1.15.0 is BREAKING** for `date-time` (UTC offsets are bounded to 23:59 and
   a leap second must fall at 23:59 UTC), `undefined` against a typeless `enum`
   (fails), evaluators answering anything truthy but `true` (refused), and gate
-  schemas with a switched-off keyword such as `type: []` (refused). See README →
-  Upgrading → To 1.15.0. Licence is Apache-2.0 (was MIT).
+  schemas with a switched-off keyword such as `type: []` (refused). See
+  UPGRADING.md. Licence is Apache-2.0 (was MIT).
 - **1.14.0 is BREAKING** for agentContract (roots outside the grammar throw;
   malformed paths are refused) and for filter under skipValidation (keys a
-  sibling `additionalProperties: false` forbids are dropped). See README →
-  Upgrading → To 1.14.0.
+  sibling `additionalProperties: false` forbids are dropped). See
+  UPGRADING.md.
 - `checkExamples(schema)`: lints `examples` (must pass) and
   `$counterexamples` (must fail).
 - `inferSchema(sample, opts?)`: derive a JSON Schema from example data
@@ -77,4 +77,5 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
 
 - README.md — full API, comparisons (Zod/TypeBox), design decisions (GitHub)
 - dist/context.md — architecture guide + examples (ships in the npm package)
+- UPGRADING.md — what to change for each breaking release (ships in the npm package)
 - CHANGELOG.md — release history (ships in the npm package)
