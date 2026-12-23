@@ -166,11 +166,11 @@ function runSuite(label: string) {
 
   // 1. ARRAY
   const a1_start = performance.now()
-  validate(arrayData, TosiArr.schema)
+  validate(arrayData, TosiArr.schema, { strict: false })
   const a1_end = performance.now()
 
   const a2_start = performance.now()
-  validate(arrayData, TosiArr.schema, { fullScan: true })
+  validate(arrayData, TosiArr.schema)
   const a2_end = performance.now()
 
   const a3_start = performance.now()
@@ -219,11 +219,11 @@ function runSuite(label: string) {
 
   // 2. OBJECT
   const o1_start = performance.now()
-  validate(objectData, TosiDict.schema)
+  validate(objectData, TosiDict.schema, { strict: false })
   const o1_end = performance.now()
 
   const o2_start = performance.now()
-  validate(objectData, TosiDict.schema, { fullScan: true })
+  validate(objectData, TosiDict.schema)
   const o2_end = performance.now()
 
   const o3_start = performance.now()
@@ -279,8 +279,8 @@ console.log(`\n\n👟 WARMING UP JIT...`)
 const warmData = arrayData.slice(0, 1000)
 // Run enough iterations to force TurboFan optimization (usually >5k calls)
 for (let i = 0; i < 10000; i++) {
+  validate(warmData, TosiArr.schema, { strict: false })
   validate(warmData, TosiArr.schema)
-  validate(warmData, TosiArr.schema, { fullScan: true })
   ZodArr.safeParse(warmData)
   Value.Check(TypeBoxArr, warmData)
   TypeBoxArrCompiled.Check(warmData)
@@ -310,12 +310,12 @@ filter(filterData, TosiArr.schema, { skipValidation: true })
 const f2_end = performance.now()
 
 const f3_start = performance.now()
-filter(filterData, TosiArr.schema, { fullScan: true })
+filter(filterData, TosiArr.schema, { strict: false })
 const f3_end = performance.now()
 
 console.log(`   [Array 10k] filter (default):        ${fmt(f1_end - f1_start)}`)
 console.log(`   [Array 10k] filter (skipValidation): ${fmt(f2_end - f2_start)}`)
-console.log(`   [Array 10k] filter (fullScan):       ${fmt(f3_end - f3_start)}`)
+console.log(`   [Array 10k] filter (sampled):        ${fmt(f3_end - f3_start)}`)
 console.log(`   Filtered ${filtered instanceof Error ? 'ERROR' : filtered.length} items`)
 
 // union filter: a bare anyOf/oneOf takes a fast path (1.13.0) — without a
@@ -326,8 +326,8 @@ const unionRows = new Array(FILTER_SIZE).fill(null).map((_, i) => (i % 2 ? { kin
 for (const u of ['anyOf', 'oneOf'] as const) {
   const schema = { type: 'array', items: { [u]: [UA, UB] } }
   const t0 = performance.now()
-  filter(unionRows, schema, { strict: true })
-  console.log(`   [Array 10k] filter ${u} (strict):      ${fmt(performance.now() - t0)}`)
+  filter(unionRows, schema)
+  console.log(`   [Array 10k] filter ${u}:               ${fmt(performance.now() - t0)}`)
 }
 
 // --- RUNTIME SCHEMA BENCHMARK ---
@@ -341,11 +341,11 @@ const runtimeData = new Array(RUNTIME_SIZE).fill(null).map((_, i) => makeItem(i)
 
 // tosijs-schema: works directly
 const r1_start = performance.now()
-validate(runtimeData, runtimeSchema)
+validate(runtimeData, runtimeSchema, { strict: false })
 const r1_end = performance.now()
 
 const r2_start = performance.now()
-validate(runtimeData, runtimeSchema, { strict: true })
+validate(runtimeData, runtimeSchema)
 const r2_end = performance.now()
 
 // TypeBox: requires Kind injection first
@@ -367,8 +367,8 @@ runtimeCompiled.Check(runtimeData)
 const r6_end = performance.now()
 
 console.log(``)
-console.log(`   [Array 100k] Tosi (direct):              ${fmt(r1_end - r1_start)}`)
-console.log(`   [Array 100k] Tosi (strict):              ${fmt(r2_end - r2_start)}`)
+console.log(`   [Array 100k] Tosi (sampled):             ${fmt(r1_end - r1_start)}`)
+console.log(`   [Array 100k] Tosi (full, the default):   ${fmt(r2_end - r2_start)}`)
 console.log(`   [Array 100k] TypeBox Kind injection:     ${fmt(r3_end - r3_start)}`)
 console.log(`   [Array 100k] TypeBox (Interp, injected): ${fmt(r4_end - r4_start)}`)
 console.log(`   [Array 100k] TypeBox JIT compile:        ${fmt(r5_end - r5_start)}`)

@@ -1,4 +1,4 @@
-# tosijs-schema v1.15.0
+# tosijs-schema v1.16.0
 
 Schema-first validation for TypeScript/JavaScript — plain JSON Schema is the
 source of truth; types are inferred from it, not the other way around. ~10kB gzipped (or ~1.6kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
@@ -13,10 +13,11 @@ source of truth; types are inferred from it, not the other way around. ~10kB gzi
   `{ "type": "string", "format": "email" }`) — storable, wire-shippable, and
   usable directly by OpenAI/Anthropic structured outputs.
 - `validate(value, schemaOrBuilder, opts?)` returns boolean, never throws on
-  a well-formed schema,
-  and accepts runtime plain-JSON schemas with zero preprocessing. By default
-  arrays and dictionaries of 194+ items are SAMPLED (O(1)), so a single bad
-  item usually passes: use `{ strict: true }` for untrusted data (`filter` too).
+  a well-formed schema, and accepts runtime plain-JSON schemas with zero preprocessing. Every item
+  is checked by default. `{ strict: false }` samples arrays and dictionaries of
+  194+ items in O(1), so a single bad item usually passes: trusted data only.
+  (**1.16.0 is BREAKING** here: through 1.15.x sampling was the default, so on
+  older versions pass `{ strict: true }` to `validate` and `filter`.)
 - Implements a practical subset of JSON Schema. Enforced incl. `anyOf`,
   `oneOf` (exactly-one; expensive, warns), `exclusiveMinimum`/`Maximum`.
   NOT enforced: `$ref`, `allOf`, `not`, `if`/`then`/`else`,

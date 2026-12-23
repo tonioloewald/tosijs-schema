@@ -469,8 +469,8 @@ const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): t
  * schema and answer `true`, or an `Error` whose message is the reason.
  *
  * `validate` is the wrong function to hand such a plug: it answers a bare
- * boolean, SAMPLES collections of 194+ items, and ignores keywords it does
- * not enforce. This always scans in full, never throws, and refuses what
+ * boolean, and ignores keywords it does not enforce. This never throws, always
+ * checks every item, and refuses what
  * `agentContract` refuses. There is no construction step here, so a schema with
  * anything in {@link unenforcedKeywords} gets an `Error` for EVERY value, and
  * so does one carrying `$predicate` while no evaluator is registered.

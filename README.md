@@ -22,6 +22,22 @@ Pin an exact version (or use a lockfile) if you cannot absorb a validation chang
 
 ## Upgrading
 
+### To 1.16.0 (from 1.15.x) — `validate` and `filter` check every item by default
+
+Until now an array or dictionary of 194 or more items was *sampled* unless you passed `{ strict: true }`, so one bad item in a long list usually passed. Now everything is checked unless you ask for a sample. `agentContract` always worked this way.
+
+| Call | ≤ 1.15.0 | 1.16.0 |
+| --- | --- | --- |
+| `validate(data, schema)`, `filter(data, schema)`, `User.validate(data)`, 194+ items | sampled | **every item** |
+| the same with an `onError` callback, or options without `strict` | sampled | **every item** |
+| `{ strict: true }` | every item | unchanged |
+| `{ strict: false }` | sampled | unchanged |
+| `{ strict: 0 }`, `{ strict: null }`, `{ strict: '' }` (from a parsed config, say) | sampled | **every item** |
+
+**What you may see:** data that passed before can fail, because a bad item was never looked at; and a large collection takes time proportional to its size (roughly 0.14 ms per 1,000 small objects) instead of a constant. Collections of 193 items or fewer behave exactly as before.
+
+**Migration:** nothing, for most code. Where you want the old speed on large data you already trust, say so: `validate(data, schema, { strict: false })`. You can drop `{ strict: true }`, or keep it for readers and for older versions.
+
 ### To 1.15.0 (from 1.14.x) — `date-time` reads the offset; three small tightenings
 
 **`date-time`.** `format: 'date-time'` (`s.datetime`) ignored the UTC offset it matched. It is now part of the check ([#13](https://github.com/tonioloewald/tosijs-schema/issues/13)):
@@ -274,7 +290,7 @@ z.object({ email: z.string().email(), age: z.number().int().min(0) })
 | Bundle | ~10kB (or ~1.6kB, `/infer` only) | ~14kB | ~64kB |
 | Schema objects | Plain JSON (~200B) | Class instances (~3-5KB) | JSON Schema objects |
 | Runtime deps | 0 | 0 | 0 |
-| Performance | On par with Zod in a full scan; O(1) with sampling | O(n) | JIT compiled (~32x faster full scan) |
+| Performance | On par with Zod; O(1) if you opt in to sampling | O(n) | JIT compiled (~32x faster full scan) |
 | Runtime schemas | **Yes (direct)** | No | Yes (with preprocessing) |
 | Uses `eval` / `new Function()` | No | No | Optional (JIT compiler) |
 | Test coverage | ~97% (covers YOUR schemas) | Battle-tested | Battle-tested |
@@ -299,16 +315,15 @@ const compiled = TypeCompiler.Compile(injected)        // ~1.0ms overhead
 compiled.Check(data)
 ```
 
-**Runtime schema benchmark (100k items, one cold run):**
+**Runtime schema benchmark (100k items, one cold run, every item checked):**
 ```
-tosijs (strict):     40ms    ← zero preprocessing
-tosijs (sampling):   0.1ms   (checks 98 items, not 100k)
+tosijs (direct):     40ms    ← zero preprocessing
 TypeBox (interp):    18ms    after 0.2ms of Kind injection
 TypeBox (JIT):       1.8ms   after 0.5ms of injection + compile (needs new Function)
 Zod:                 not possible
 ```
 
-The advantage here is that there is nothing to prepare and no `eval`, not raw speed. (This table used to set the sampled run against TypeBox's full checks.)
+tosijs-schema's advantage here is that there is nothing to prepare and no `eval`, not raw speed. (This table used to show 0.2ms for tosijs. That was a sample, set against full checks.)
 
 **A schema from someone you don't trust is input too.** `validate` never runs code from a schema (a `$predicate` runs only if the evaluator you registered agrees to), but two things can still hurt you:
 
@@ -370,7 +385,7 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - Bundle size matters (edge functions, serverless cold starts)
 - Supply chain security matters (zero dependencies)
 - Schemas are data that flows through your system, not static configurations
-- You have large collections you already trust, and sampling them is enough
+- You have large collections you already trust, and would rather sample them than check every item (`{ strict: false }`)
 
 ## Installation
 
@@ -460,22 +475,20 @@ s.string
 
 ## Validation
 
-### By default, a collection of 194 or more items is sampled
-
 ```typescript
 validate(data, schema) // boolean
+filter(data, schema)   // the stripped data, or an Error
 ```
 
-`validate` checks every item of an array or dictionary up to 193 items long. Past that it checks 97–145 evenly spaced ones, always including the first and last. That makes it O(1) on large data, and it means **one bad item in a long list will usually pass**. The positions depend only on the length, so anyone who controls the data knows where not to look. The sample is for data you trust and want to sanity-check.
+Both check every item, so they take time proportional to the size of the data. `maxProperties` and the other counts are always enforced.
 
-### Untrusted data: `{ strict: true }`
+### Sampling large, trusted data: `{ strict: false }`
 
 ```typescript
-validate(data, schema, { strict: true })
-filter(data, schema, { strict: true }) // filter validates its result the same way
+validate(data, schema, { strict: false })
 ```
 
-Checks every item. Use it wherever a wrong answer matters: request bodies, agent output, anything crossing a trust boundary. `agentContract`, `contractValidator` and `M.func` are always strict unless you opt `agentContract` out. `maxProperties` is enforced in every mode as of v1.9.0, so `strict` no longer changes it.
+An array or dictionary of up to 193 items is still checked in full. Past that, 97–145 evenly spaced items are checked, always including the first and last, so the cost is O(1) however long it is. **One bad item in a long list will usually pass.** The positions depend only on the length, so anyone who controls the data knows where not to look: never sample request bodies, agent output, or anything else that crosses a trust boundary. Only the literal `false` samples; any other value checks everything. Through 1.15.x sampling was the default.
 
 ### Error Handling
 
@@ -486,7 +499,7 @@ validate(data, schema, (path, msg) => {
 
 // Or with options
 validate(data, schema, {
-  strict: true,
+  strict: false,
   onError: (path, msg) => console.error(path, msg)
 })
 ```
@@ -561,7 +574,7 @@ Import only what you use. The package is `sideEffects: false` and each concern i
 | `filter` | validator + filter | ~5.4 kB |
 | `diff` | validator + schema diff | ~4.5 kB |
 | `agentContract` | validator + contract layer | ~6.6 kB |
-| everything | the whole library | ~10.4 kB |
+| everything | the whole library | ~10.5 kB |
 
 `inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~1.6 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 4.1–6.6 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
 
@@ -645,7 +658,7 @@ setContractValidator(contractValidator)
 contractValidator('x', { type: 'number' }) // Error: root: Expected number
 ```
 
-Don't plug in `validate` itself: it samples long collections, gives no reason, and ignores keywords it doesn't enforce. `contractValidator` returns `true` or an `Error` with the reason, scans in full, and never throws. It refuses what `agentContract` refuses, and since there is no construction step here, two kinds of schema get an `Error` for *every* value:
+Don't plug in `validate` itself: it gives no reason, ignores keywords it doesn't enforce, and before 1.16.0 sampled long collections. `contractValidator` returns `true` or an `Error` with the reason, checks every item, and never throws. It refuses what `agentContract` refuses, and since there is no construction step here, two kinds of schema get an `Error` for *every* value:
 
 - one that uses something `validate` doesn't enforce (`allOf`, a typo, a constraint without a `type`). The message names it, and `unenforcedKeywords(schema)` finds it ahead of time.
 - one with a `$predicate` while no evaluator is registered. `unenforcedKeywords` doesn't list that, since it depends on your setup and not on the schema.
@@ -743,29 +756,30 @@ No `zod-to-json-schema`. No conversion artifacts. Fewer tokens.
 
 ```
 [Array 1M items]                        Hot JIT
-  tosijs (sampling):   0.2ms            (~700x vs Zod, ~20x vs TypeBox JIT)
-  tosijs (strict):     138ms            (on par with Zod)
+  tosijs (default):    138ms            (on par with Zod)
+  tosijs (sampling):   0.2ms            (checks 98 items, not 1M)
   TypeBox (JIT):       4.3ms            (33x vs Zod)
   TypeBox (interp):    87ms             (1.6x vs Zod)
   Zod:                 142ms
 
 [Dict 100k keys]                        Hot JIT
-  tosijs (sampling):   1.7ms            (15x vs Zod, 3x vs TypeBox JIT)
-  tosijs (strict):     20ms             (1.3x vs Zod)
+  tosijs (default):    20ms             (1.3x vs Zod)
+  tosijs (sampling):   1.7ms            (checks 98 values, not 100k)
   TypeBox (JIT):       4.6ms            (5x vs Zod)
   TypeBox (interp):    13ms             (1.9x vs Zod)
   Zod:                 25ms
 ```
 
-Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (December 2026). Earlier versions of this table had a strict scan at 2x Zod's speed; the current versions are about even.
+Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (December 2026). Earlier versions of this table had a full scan at 2x Zod's speed; the current versions are about even.
 
-**Key insight:** TypeBox's JIT compilation produces the fastest full-scan validation. tosijs-schema's stride sampling trades exhaustive checking for O(1) performance on large datasets. Choose based on your requirements: maximum throughput with full coverage (TypeBox) vs minimal overhead with statistical sampling (tosijs).
+**Key insight:** TypeBox's JIT compilation produces the fastest full check, at the cost of `new Function`. tosijs-schema checks at about Zod's speed with nothing to compile, and can sample a large trusted collection in O(1) when you ask it to.
 
 ## Design Decisions
 
 | Decision | Rationale |
 |----------|-----------|
-| Stride sampling (97) | Checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last; `{ strict: true }` checks them all |
+| Every item checked by default (v1.16.0) | A caller who writes `validate` expects a check. Sampling by default had let bad data through in two of our own projects |
+| Sampling is opt-in, `{ strict: false }` | Checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last |
 | `maxProperties` enforced in every mode (v1.9.0) | O(N) in own keys, counting non-enumerable ones too (v1.11.0 — the earlier `max+1` short-circuit can't see keys `for..in` skips); only schemas that declare a count keyword pay it |
 | `additionalProperties: false` enforced (since v1.5.0) | Unknown keys are refused; previously a falsy-check bug skipped this — use `filter()` for lenient intake that strips extras instead |
 
@@ -775,15 +789,15 @@ Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (Decemb
 ```
 File             | % Funcs | % Lines | Uncovered Line #s
 -----------------|---------|---------|-------------------
-All files        |   99.77 |   99.83 |
+All files        |   99.78 |   99.83 |
  src/contract.ts |  100.00 |  100.00 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   98.86 |   99.17 | 430-436
+ src/schema.ts   |   98.88 |   99.17 | 430-436
 ```
 
-404 tests, 1942 assertions.
+406 tests, 1966 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

@@ -478,6 +478,7 @@ var enforcedSubschemas = (s) => {
 };
 var objectKeywordsPresent = (s) => s.properties !== undefined || s.required !== undefined || s.additionalProperties !== undefined || s.minProperties !== undefined || s.maxProperties !== undefined;
 var arrayKeywordsPresent = (s) => s.items !== undefined || s.minItems !== undefined || s.maxItems !== undefined;
+var wantsFullScan = (opts) => typeof opts !== "object" || (opts?.strict ?? opts?.fullScan) !== false;
 function validate(val, builderOrSchema, opts) {
   const schema = unwrap(builderOrSchema);
   if (schema === AMBIGUOUS) {
@@ -491,7 +492,7 @@ function validate(val, builderOrSchema, opts) {
 function validateResolved(val, schema, opts, sharedScope) {
   const scope = sharedScope ?? (predicateEvaluator ? {} : undefined);
   const onError = typeof opts === "function" ? opts : opts?.onError;
-  const fullScan = typeof opts === "object" ? opts?.strict ?? opts?.fullScan ?? false : false;
+  const fullScan = wantsFullScan(opts);
   const path = [];
   const err = (msg) => {
     if (onError)
@@ -709,7 +710,7 @@ function validateResolved(val, schema, opts, sharedScope) {
 function filter(data, builderOrSchema, opts) {
   const schema = unwrap(builderOrSchema);
   const onError = typeof opts === "function" ? opts : opts?.onError;
-  const fullScan = typeof opts === "object" ? opts?.strict ?? opts?.fullScan ?? false : false;
+  const fullScan = wantsFullScan(opts);
   const skipValidation = typeof opts === "object" ? opts?.skipValidation : false;
   if (schema === AMBIGUOUS) {
     if (onError)
@@ -736,7 +737,7 @@ function filter(data, builderOrSchema, opts) {
     };
     let valid;
     try {
-      valid = validateResolved(filtered, schema, { onError: captureError, fullScan });
+      valid = validateResolved(filtered, schema, { onError: captureError, strict: fullScan });
     } catch (e) {
       return new Error(`internal validation error: ${thrownReason(e)}`);
     }
@@ -1064,7 +1065,7 @@ class M {
     if (unwrap(outputSchema) === AMBIGUOUS)
       throw new TypeError(`M.func output: ${AMBIGUOUS_MESSAGE}`);
     const wrapper = async (data) => {
-      const validIn = validateResolved(data, unwrap(inputSchema), { fullScan: true });
+      const validIn = validateResolved(data, unwrap(inputSchema));
       if (!validIn) {
         throw new SchemaError("Input", "Anonymous", ["Input schema mismatch"]);
       }
@@ -1083,7 +1084,7 @@ class M {
       } finally {
         clearTimeout(timer);
       }
-      const validOut = validateResolved(result, unwrap(outputSchema), { fullScan: true });
+      const validOut = validateResolved(result, unwrap(outputSchema));
       if (!validOut) {
         throw new SchemaError("Output", "Anonymous", ["Output schema mismatch"]);
       }

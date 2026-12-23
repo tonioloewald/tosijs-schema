@@ -76,7 +76,7 @@ export class M<R extends Record<string, GuardedFunc<any, any>>> {
     if (unwrap(outputSchema) === AMBIGUOUS) throw new TypeError(`M.func output: ${AMBIGUOUS_MESSAGE}`)
     const wrapper = async (data: Infer<I>) => {
       // 1. Input Validation
-      const validIn = validateResolved(data, unwrap(inputSchema), { fullScan: true })
+      const validIn = validateResolved(data, unwrap(inputSchema))
       if (!validIn) {
         throw new SchemaError('Input', 'Anonymous', ['Input schema mismatch'])
       }
@@ -100,7 +100,7 @@ export class M<R extends Record<string, GuardedFunc<any, any>>> {
       }
 
       // 3. Output Validation
-      const validOut = validateResolved(result, unwrap(outputSchema), { fullScan: true })
+      const validOut = validateResolved(result, unwrap(outputSchema))
       if (!validOut) {
         throw new SchemaError('Output', 'Anonymous', ['Output schema mismatch'])
       }

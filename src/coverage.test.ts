@@ -2,6 +2,7 @@ import { describe, test, expect, afterAll } from 'bun:test'
 import { s, validate, diff, filter, setWarnings, setPredicateEvaluator, BUILDER, isBuilder } from './schema'
 import { agentContract, checkExamples } from './contract'
 import { M } from './monad'
+import { unsampledBadArray } from './test-helpers'
 
 // oneOf validation emits a once-per-process cost warning; silence it so the
 // suite's output stays clean (restored after the file runs).
@@ -1367,27 +1368,53 @@ describe('filter never returns a key an additionalProperties: false sibling forb
   })
 })
 
-describe('what sampling checks, as documented (v1.15.0)', () => {
-  const checked = (n: number, dict = false) => {
+describe('every item by default; sampling by request (v1.16.0, board #5087)', () => {
+  const checked = (n: number, dict = false, opts?: any) => {
     const seen = new Set<number>()
     const prev = setPredicateEvaluator((_source, v) => (seen.add(v as number), true))
     try {
       const list = Array.from({ length: n }, (_, i) => i)
       if (dict) {
-        validate(Object.fromEntries(list.map((i) => [`k${i}`, i])), { type: 'object', additionalProperties: { $predicate: 'x' } })
-      } else validate(list, { type: 'array', items: { $predicate: 'x' } })
+        validate(Object.fromEntries(list.map((i) => [`k${i}`, i])), { type: 'object', additionalProperties: { $predicate: 'x' } }, opts)
+      } else validate(list, { type: 'array', items: { $predicate: 'x' } }, opts)
     } finally {
       setPredicateEvaluator(prev)
     }
     return seen
   }
 
-  test('every item up to 193; from 194, 97-145 of them with both ends', () => {
+  test('the default checks every item, however the options are spelled', () => {
     for (const dict of [false, true]) {
-      expect(checked(193, dict).size).toBe(193)
-      expect(checked(194, dict).size).toBeLessThan(194)
+      expect(checked(5000, dict).size).toBe(5000)
+    }
+    // only an explicit `false` samples: a falsy or missing value from a parsed
+    // config must not quietly turn the check into a sample
+    for (const opts of [{}, () => {}, null, { strict: true }, { strict: undefined }, { strict: null }, { strict: 0 }, { strict: '' }, { fullScan: true }, { fullScan: 0 }, { strict: true, fullScan: false }]) {
+      expect([opts, checked(500, false, opts).size]).toEqual([opts, 500])
+    }
+    expect(checked(500, false, { fullScan: false }).size).toBeLessThan(500) // the deprecated alias still works
+  })
+
+  test('the default reaches every entry point', async () => {
+    const bad = unsampledBadArray()
+    const list = s.array(s.number)
+    expect(validate(bad, list)).toBeFalse()
+    expect(validate(bad, list.schema, () => {})).toBeFalse()
+    expect(list.validate(bad)).toBeFalse()
+    expect(list.validate(bad, { strict: false })).toBeTrue()
+    expect(filter(bad, list)).toBeInstanceOf(Error)
+    expect(filter(bad, { anyOf: [list.schema, { type: 'string' }] })).toBeInstanceOf(Error)
+    for (const key of ['anyOf', 'oneOf']) expect(validate(bad, { [key]: [list.schema] })).toBeFalse()
+    await expect(M.func(list, s.number, (x) => x.length)(bad as any)).rejects.toThrow('Input validation failed')
+  })
+
+  test('{ strict: false }: every item up to 193; from 194, 97-145 of them with both ends', () => {
+    const sample = { strict: false }
+    for (const dict of [false, true]) {
+      expect(checked(193, dict, sample).size).toBe(193)
+      expect(checked(194, dict, sample).size).toBeLessThan(194)
       for (const n of [194, 290, 291, 500, 1000, 4999]) {
-        const seen = checked(n, dict)
+        const seen = checked(n, dict, sample)
         expect(seen.size).toBeWithin(97, 146)
         expect(seen.has(0) && seen.has(n - 1)).toBe(true)
       }

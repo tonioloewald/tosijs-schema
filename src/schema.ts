@@ -794,21 +794,27 @@ export type ErrorHandler = (path: string, msg: string) => void
 export interface ValidateOptions {
   onError?: ErrorHandler
   /**
-   * Check EVERY item. Without it, an array or dictionary of 194+ items is
-   * sampled, and most single bad items pass. Always set it for untrusted data.
+   * Defaults to `true`: every item is checked. `false` SAMPLES an array or
+   * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
+   * pass. Only for large data you already trust. Nothing but `false` samples.
    */
   strict?: boolean
   /** @deprecated Use `strict` instead. */
   fullScan?: boolean
 }
 
+// Only an explicit `false` samples (`fullScan` is the deprecated alias).
+// Anything else, `0`, `''` or `null` from a parsed config included, checks in full.
+const wantsFullScan = (opts: ValidateOptions | FilterOptions | ErrorHandler | undefined): boolean =>
+  typeof opts !== 'object' || (opts?.strict ?? opts?.fullScan) !== false
+
 /**
  * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
  * throws on a well-formed schema.
  *
- * **By default an array or dictionary of 194+ items is SAMPLED, not checked in
- * full**, at positions anyone can compute from its length. Pass
- * `{ strict: true }` for untrusted data.
+ * Checks every item, so it is O(size of the data). `{ strict: false }` samples
+ * large arrays and dictionaries in O(1) instead; see {@link ValidateOptions}.
+ * (Through 1.15.0 sampling was the default.)
  *
  * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`
  * lists the ones a schema uses.
@@ -845,7 +851,7 @@ export function validateResolved(
   // only an evaluator reads it, so without one there is nothing to allocate
   const scope = sharedScope ?? (predicateEvaluator ? {} : undefined)
   const onError = typeof opts === 'function' ? opts : opts?.onError
-  const fullScan = typeof opts === 'object' ? (opts?.strict ?? opts?.fullScan ?? false) : false
+  const fullScan = wantsFullScan(opts)
 
   const path: string[] = []
 
@@ -1124,8 +1130,9 @@ export function validateResolved(
 export interface FilterOptions {
   onError?: ErrorHandler
   /**
-   * Check EVERY item. Without it, an array or dictionary of 194+ items is
-   * sampled, and most single bad items pass. Always set it for untrusted data.
+   * Defaults to `true`: every item is checked. `false` SAMPLES an array or
+   * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
+   * pass. Only for large data you already trust. Nothing but `false` samples.
    */
   strict?: boolean
   /** @deprecated Use `strict` instead. */
@@ -1141,8 +1148,8 @@ export interface FilterOptions {
 
 /**
  * Strip what the schema doesn't allow, then validate the result: the stripped
- * data, or an `Error`. The validation SAMPLES collections of 194+ items, as
- * `validate` does; pass `{ strict: true }` for untrusted data.
+ * data, or an `Error`. The validation checks every item, as `validate` does;
+ * `{ strict: false }` samples large collections instead.
  */
 export function filter(
   data: any,
@@ -1151,7 +1158,7 @@ export function filter(
 ): any {
   const schema = unwrap(builderOrSchema)
   const onError = typeof opts === 'function' ? opts : opts?.onError
-  const fullScan = typeof opts === 'object' ? (opts?.strict ?? opts?.fullScan ?? false) : false
+  const fullScan = wantsFullScan(opts)
   const skipValidation = typeof opts === 'object' ? opts?.skipValidation : false
 
   if (schema === AMBIGUOUS) {
@@ -1183,7 +1190,7 @@ export function filter(
 
     let valid: boolean
     try {
-      valid = validateResolved(filtered, schema, { onError: captureError, fullScan })
+      valid = validateResolved(filtered, schema, { onError: captureError, strict: fullScan })
     } catch (e) {
       // filter's contract is data-or-Error — a malformed schema must not throw
       return new Error(`internal validation error: ${thrownReason(e)}`)

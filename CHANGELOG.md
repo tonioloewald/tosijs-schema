@@ -5,6 +5,34 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.0] — 2026-12-23
+
+**BREAKING: `validate` and `filter` check every item by default.** See README
+"Upgrading → To 1.16.0" and DECISIONS.md.
+
+### Changed — BREAKING
+
+- **An array or dictionary of 194 or more items is no longer sampled unless you
+  pass `{ strict: false }`** (board #5087). This covers `validate`, `filter`
+  and a builder's `.validate`, with or without an `onError` callback. Before,
+  one bad item in a long list usually passed unless you wrote
+  `{ strict: true }`. Affected: every release through 1.15.0.
+  - `validate(list, schema)`, where item 3 of 500 is invalid: before `true`,
+    after `false`.
+  - A falsy `strict` that isn't `false` (`0`, `''`, `null`) used to sample. It
+    now checks everything.
+  - Cost is proportional to the size of the data: about 0.14 ms per 1,000
+    small objects, where a sample was constant.
+  - **Migration:** none for most code; `{ strict: true }` still works. To keep
+    sampling large data you already trust, pass `{ strict: false }`.
+  - `agentContract`, `contractValidator`, `checkExamples` and `M.func` already
+    checked every item and are unchanged.
+
+### Size
+
++3 B gzipped for the whole bundle (10698 → 10701 B), and at most +11 B for any
+single import.
+
 ## [1.15.0] — 2026-12-23
 
 **Several small BREAKING changes, all toward correctness:** `format: 'date-time'`

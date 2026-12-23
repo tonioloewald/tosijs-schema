@@ -154,6 +154,28 @@ was reading objects through a lens that misses part of them (`for..in` +
 *faster* through the real validator. `filter` needed no change, because it
 rebuilds objects from `Object.keys`.
 
+## Every item is checked by default (2026-12-23, shipped 1.16.0, board #5087)
+
+`validate` and `filter` sampled collections of 194+ items unless told
+`{ strict: true }`. O(1) validation was a headline feature, and the default had
+been documented all along, but nothing at the call site says "sample". Two
+consumers we wrote ourselves used the bare call as a check at a trust boundary:
+tjs-lang's VM (GHSA-5rw7-g889-5jj4) and the call tosijs taught for its contract
+plug (board #4318). The owner decided on 2026-12-23 to switch the default.
+
+The opt-in is `{ strict: false }`, not a new `sample` option: `agentContract`
+already meant exactly that by it, and one spelling serves both. Only the
+literal `false` samples, because a falsy value from a parsed config must not
+turn a check into a sample (the same reasoning as `agentContract`'s guard,
+except that `validate` never throws, so it checks in full instead).
+
+Considered and rejected: keeping the default and documenting it louder (1.15.0
+did that; the two consumers above had the documentation), and a separate
+function name for the sampled form (more API for the same choice).
+
+Reconsider if a real consumer needs the old default at scale and can't pass an
+option. Speed alone isn't a trigger, since opting in is one word.
+
 ## Smaller decisions (don't re-litigate)
 
 `anyOf`/`oneOf` branch loops stay as two explicit loops (v1.8.0 review).

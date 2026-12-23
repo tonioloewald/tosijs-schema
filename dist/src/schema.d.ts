@@ -265,8 +265,9 @@ export type ErrorHandler = (path: string, msg: string) => void;
 export interface ValidateOptions {
     onError?: ErrorHandler;
     /**
-     * Check EVERY item. Without it, an array or dictionary of 194+ items is
-     * sampled, and most single bad items pass. Always set it for untrusted data.
+     * Defaults to `true`: every item is checked. `false` SAMPLES an array or
+     * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
+     * pass. Only for large data you already trust. Nothing but `false` samples.
      */
     strict?: boolean;
     /** @deprecated Use `strict` instead. */
@@ -276,9 +277,9 @@ export interface ValidateOptions {
  * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
  * throws on a well-formed schema.
  *
- * **By default an array or dictionary of 194+ items is SAMPLED, not checked in
- * full**, at positions anyone can compute from its length. Pass
- * `{ strict: true }` for untrusted data.
+ * Checks every item, so it is O(size of the data). `{ strict: false }` samples
+ * large arrays and dictionaries in O(1) instead; see {@link ValidateOptions}.
+ * (Through 1.15.0 sampling was the default.)
  *
  * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`
  * lists the ones a schema uses.
@@ -287,8 +288,9 @@ export declare function validate(val: any, builderOrSchema: Base<any> | Record<s
 export interface FilterOptions {
     onError?: ErrorHandler;
     /**
-     * Check EVERY item. Without it, an array or dictionary of 194+ items is
-     * sampled, and most single bad items pass. Always set it for untrusted data.
+     * Defaults to `true`: every item is checked. `false` SAMPLES an array or
+     * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
+     * pass. Only for large data you already trust. Nothing but `false` samples.
      */
     strict?: boolean;
     /** @deprecated Use `strict` instead. */
@@ -303,8 +305,8 @@ export interface FilterOptions {
 }
 /**
  * Strip what the schema doesn't allow, then validate the result: the stripped
- * data, or an `Error`. The validation SAMPLES collections of 194+ items, as
- * `validate` does; pass `{ strict: true }` for untrusted data.
+ * data, or an `Error`. The validation checks every item, as `validate` does;
+ * `{ strict: false }` samples large collections instead.
  */
 export declare function filter(data: any, builderOrSchema: Base<any> | Record<string, any> | boolean, opts?: FilterOptions | ErrorHandler): any;
 export declare function diff(a: any, b: any): any;

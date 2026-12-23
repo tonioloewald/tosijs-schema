@@ -221,7 +221,7 @@ describe('Object Constraints & Optimization', () => {
     const data: Record<string, any> = {}
     for (let i = 0; i < 200; i++) data[`k_${String(i).padStart(3, '0')}`] = 1
     data['k_001'] = 'bad' // skipped by stride 97
-    expect(validate(data, s.record(s.number).max(1000).schema)).toBeTrue()
+    expect(validate(data, s.record(s.number).max(1000).schema, { strict: false })).toBeTrue()
   })
 
   test('Optimization: Dictionary Stride Skips Validation for large objects', () => {
@@ -236,12 +236,12 @@ describe('Object Constraints & Optimization', () => {
     data['k_001'] = 'bad_string'
 
     // Should return TRUE because we skipped the bad key
-    expect(validate(data, dict.schema)).toBeTrue()
+    expect(validate(data, dict.schema, { strict: false })).toBeTrue()
 
     // But index 0 (k_000) would be caught
     data['k_001'] = 1 // fix it
     data['k_000'] = 'bad_string'
-    expect(validate(data, dict.schema)).toBeFalse()
+    expect(validate(data, dict.schema, { strict: false })).toBeFalse()
   })
 
   test('Optimization: Small dictionaries are fully validated', () => {
@@ -267,8 +267,11 @@ describe('Object Constraints & Optimization', () => {
     let called = false
     // Pass dummy callback -> optimization should remain active -> returns TRUE
     expect(
-      validate(data, dict.schema, () => {
-        called = true
+      validate(data, dict.schema, {
+        strict: false,
+        onError: () => {
+          called = true
+        },
       })
     ).toBeTrue()
     expect(called).toBeFalse()
@@ -282,7 +285,7 @@ describe('Optimization: Array Stride', () => {
 
     // Index 1 is skipped by the stride logic (stride 97)
     largeData[1] = 'bad_string'
-    expect(validate(largeData, listSchema.schema)).toBeTrue()
+    expect(validate(largeData, listSchema.schema, { strict: false })).toBeTrue()
   })
 
   test('Callback does NOT disable Stride', () => {
@@ -295,8 +298,11 @@ describe('Optimization: Array Stride', () => {
     let called = false
     // Should remain fast and skip the error
     expect(
-      validate(largeData, listSchema.schema, () => {
-        called = true
+      validate(largeData, listSchema.schema, {
+        strict: false,
+        onError: () => {
+          called = true
+        },
       })
     ).toBeTrue()
     expect(called).toBeFalse()
@@ -617,7 +623,7 @@ describe('Algebra', () => {
     const schema = { oneOf: [{ type: 'array', items: { type: 'number' } }, { type: 'string' }] }
     const arr = new Array(200).fill(1)
     arr[1] = 'bad' // index 1 falls between stride-97 probes
-    expect(validate(arr, schema)).toBeTrue() // sampled: the bad elem is skipped
+    expect(validate(arr, schema, { strict: false })).toBeTrue() // sampled: the bad elem is skipped
     expect(validate(arr, schema, { strict: true })).toBeFalse() // strict: caught
   })
 
@@ -738,7 +744,7 @@ describe('Algebra', () => {
     // caught under strict — pins option propagation across the inline union
     const schema = { type: 'array', items: { type: ['string', 'number'] } }
     const big = unsampledBadArray({ not: 'a scalar' }) // neither string nor number
-    expect(validate(big, schema)).toBeTrue() // sampled: legitimately missed
+    expect(validate(big, schema, { strict: false })).toBeTrue() // sampled: legitimately missed
     expect(validate(big, schema, { strict: true })).toBeFalse()
   })
 
@@ -816,7 +822,7 @@ describe('Algebra', () => {
   test('strict mode propagates into union branches (no sampling gap)', () => {
     const Union = s.union([s.array(s.number)])
     const big = unsampledBadArray()
-    expect(validate(big, Union.schema)).toBeTrue() // sampled: legitimately missed
+    expect(validate(big, Union.schema, { strict: false })).toBeTrue() // sampled: legitimately missed
     expect(validate(big, Union.schema, { strict: true })).toBeFalse()
   })
 
@@ -1046,18 +1052,17 @@ describe('Filter', () => {
     expect(result).not.toBeInstanceOf(Error)
   })
 
-  test('fullScan catches errors in skipped positions', () => {
+  test('sampling is opt-in, and misses errors in skipped positions', () => {
     const schema = s.array(s.number)
     const input = new Array(200).fill(1)
     input[1] = 'bad' // Would be skipped by stride
 
-    // Default (skip mode) - should pass
-    const resultSkip = filter(input, schema)
-    expect(resultSkip).not.toBeInstanceOf(Error)
+    // sampled: the bad item is skipped
+    expect(filter(input, schema, { strict: false })).not.toBeInstanceOf(Error)
 
-    // Full scan - should catch the error
-    const resultFull = filter(input, schema, { fullScan: true })
-    expect(resultFull).toBeInstanceOf(Error)
+    // the default checks every item
+    expect(filter(input, schema)).toBeInstanceOf(Error)
+    expect(filter(input, schema, { strict: true })).toBeInstanceOf(Error)
   })
 
   test('calls onError callback on validation failure', () => {

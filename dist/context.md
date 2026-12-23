@@ -3,7 +3,7 @@
 ## 1. Project Overview
 **tosijs-schema** is a lightweight, high-performance, schema-first alternative to Zod. It is designed specifically for:
 1.  **LLM Agents:** Produces clean, flat, strict JSON Schemas optimized for OpenAI Structured Outputs.
-2.  **High Performance:** By default samples massive arrays and dictionaries at evenly spaced positions, in **O(1)** time; `{ strict: true }` checks every item.
+2.  **Runtime schemas, no preparation:** Validates plain JSON Schema directly at about Zod's speed, with no compile step and no `eval`. Large trusted collections can opt in to O(1) sampling.
 3.  **Type Safety:** Infers TypeScript types directly from the schema definitions.
 
 **Core Philosophy:**
@@ -24,7 +24,7 @@ The `validate` function is the core engine.
 * **Signature:** `validate(value, schemaOrBuilder, options?)`
 * **Behavior:** Returns `boolean`. **Never throws on a well-formed schema** (invalid `pattern` regexes fail closed; an **unreadable property** — a throwing getter, or the poison-pill `callee` on a plain `arguments` object — fails closed as `Unreadable <key>` rather than propagating; a throwing `onError` callback or `$predicate` evaluator escapes, and so does a TypeError or stack overflow from a malformed schema such as `{ required: 5 }`; the gates catch all of these). Allocation is minimal (one path array; anyOf branch trials allocate an options object).
 * **Optimization:**
-    * **Sampling is the default, and is not a check of every item:** the positions depend only on the length, so untrusted data needs `{ strict: true }` (`filter` too). If an array or dictionary is large (194+ items; up to 193, every item is checked) and `strict` is false (`fullScan` is the deprecated alias), it checks 97–145 evenly spaced items (a step of `floor(length / 97)`), always the first and last, in O(1).
+    * **Every item is checked by default (1.16.0; sampling was the default through 1.15.x).** `{ strict: false }` opts in to sampling: an array or dictionary of 194+ items has 97–145 evenly spaced items checked (a step of `floor(length / 97)`), always the first and last, in O(1). The positions depend only on the length, so sampling is for trusted data only. Only the literal `false` samples (`fullScan` is the deprecated alias); `0`, `''`, `null` and `undefined` check in full. `filter` works the same way.
     * **`maxProperties`/`minProperties`** on objects are enforced in every mode (v1.9.0, closing #9 — formerly a strict-only "ghost constraint") and count **non-enumerable own properties** too (v1.11.0 — they used to be invisible). Cost is O(N) in own-key count via one native `getOwnPropertyNames`; only schemas that DECLARE a count keyword pay it, and it does not defeat value stride-sampling. (1.9.0's `max+1` short-circuit is gone: a correct count must include non-enumerable keys, which only a materializing call reports.)
 * **Enforcement notes:** `additionalProperties: false` rejects unknown keys — including **non-enumerable** own properties as of v1.11.0, which previously escaped every data walk; prototype-chain keys remain ignored (and `s.object()` emits `additionalProperties: false` by default); `minItems`/`maxItems` apply with or without an `items` schema; typeless schemas apply object/array keywords when the value matches (JSON Schema semantics); `format` values outside `ENFORCED_FORMATS` are ignored annotations (but refused by `agentContract`). `oneOf` (exactly-one) and `exclusiveMinimum`/`Maximum` enforced since 1.8.0 (`oneOf` is expensive — can't short-circuit — and warns once per process via `console.warn`, silenceable with `setWarnings(false)`).
 * **`$predicate`:** pluggable computational validation, inert until `setPredicateEvaluator(fn)` installs an evaluator (it returns the previous one, so a caller can restore it); `getPredicateEvaluator()` reads the current one (or `null`). With an evaluator installed, it runs LAST, on a value that already matches the node's other keywords (1.15.0; before, right after `type`), and never on `null`/`undefined`. Only `true` accepts. A `$predicate` is code: tjs-lang's evaluator runs only sources marked with `trustPredicate(source)`; never trust one that arrived as data. The canonical source format is tjs-lang's (`docs/predicate-source-format.md` there): one arrow function, or a cluster whose last function is the entry; the string is opaque here. The evaluator is called as `(source, value, scope)`: `scope` (`PredicateScope`, 1.15.0) is one object per top-level validation, shared with its union branch trials. An evaluator sets `scope.refused` to a reason when it did not JUDGE the value; the whole validation is then `false` with `Not judged by its $predicate: <reason>`, and a union stops there instead of counting a non-matching branch. This depends on the evaluator setting it: a bare `false` is an ordinary no. `filter`'s trials are separate validations, each with its own scope; one that wasn't judged makes `filter` return an `Error`, never a strip against another branch. The scope is allocated only when an evaluator is registered.
@@ -91,8 +91,8 @@ if (User.validate(data)) { ... }
 import { validate } from 'tosijs-schema'
 validate(data, User)
 
-// check every item, not a sample
-User.validate(data, { strict: true })
+// sample a large TRUSTED collection instead of checking every item
+User.validate(data, { strict: false })
 ```
 
 ### Monads
