@@ -525,17 +525,16 @@ export const agentContract = (
   schemas: Record<string, SchemaLike>,
   options?: { strict?: boolean; unknownPath?: 'allow' | 'refuse' }
 ): AgentContract => {
-  // Same guard as `unknownPath` below, for the same reason: `?? true` rescues
-  // only nullish, so `{ strict: 0 }`, `{ strict: '' }` or `{ strict: NaN }`
-  // build a SAMPLING gate — and `{ strict: process.env.STRICT_GATE }` samples
-  // when the variable is unset ('') while going strict for the string 'false'.
-  // A permissive posture must be reachable only from an explicitly absent option.
+  // Same guard as `unknownPath` below: a non-boolean is a mistake in
+  // configuration, and a gate should say so when it is built. Since 1.16.0
+  // only `false` samples, so `0` or `''` would check in full, but
+  // `{ strict: process.env.STRICT_GATE }` holding the string 'false' would
+  // then do the opposite of what it says.
   const rawStrict = options?.strict
   if (rawStrict !== undefined && typeof rawStrict !== 'boolean') {
     throw new Error(
       `agentContract: strict must be a boolean, got ${JSON.stringify(rawStrict)} — ` +
-        `a non-boolean would coerce this gate into sampling, which is the fail-open ` +
-        `a gate must not have`
+        `only the literal false samples, so anything else is a mistake in configuration`
     )
   }
   const strict = rawStrict ?? true

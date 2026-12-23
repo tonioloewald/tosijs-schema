@@ -12,6 +12,7 @@
 import { describe, test, expect, afterAll } from 'bun:test'
 import { s, validate, filter, isBuilder, BUILDER } from './schema'
 import { M } from './monad'
+import { unsampledBadArray } from './test-helpers'
 import * as old from 'tosijs-schema-1-11'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
@@ -49,6 +50,15 @@ describe('cross-copy builders', () => {
     expect(validate(good, brandOnly)).toBeTrue()
     expect(validate(bad, brandOnly)).toBeFalse()
     expect(s.array(brandOnly as any).validate([good])).toBeTrue()
+  })
+
+  test('the every-item default belongs to the copy that does the checking (v1.16.0)', () => {
+    const rows = unsampledBadArray()
+    const theirs = old.s.array(old.s.number)
+    expect(validate(rows, theirs as any)).toBeFalse()
+    expect(theirs.validate(rows)).toBeTrue() // 1.11.0 still samples
+    expect(theirs.validate(rows, { strict: true })).toBeFalse()
+    expect(second.s.array(second.s.number).validate(rows)).toBeFalse()
   })
 
   for (const [name, b] of [

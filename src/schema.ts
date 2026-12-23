@@ -697,6 +697,36 @@ const matchesType = (v: any, ty: string): boolean =>
     ? typeof v === 'number'
     : typeof v === ty
 
+// const and enum apply to EVERY instance including null, so walk asks before its
+// null early-out — null passes an enum only if it is listed. undefined is left
+// to the type-based handling, unless there is no type to handle it: then the
+// enum decides, as const does.
+const pinRefusal = (v: any, s: any): string | undefined =>
+  s.const !== undefined && v !== s.const
+    ? 'Const mismatch'
+    : Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !s.enum.includes(v)
+      ? 'Enum mismatch'
+      : undefined
+
+// Does a node's own type, or a cap on size, already refuse this value? Asked
+// before its anyOf/oneOf, whose branches may run a regex or a $predicate over
+// the whole of it: `{ maxLength: 254, anyOf: [{ pattern }, …] }` must not put
+// 40k characters to the patterns first. null and undefined are walk's business.
+const capRefusal = (v: any, s: any): string | undefined => {
+  if (v === null || v === undefined) return
+  if (s.type !== undefined) {
+    const types = (Array.isArray(s.type) ? s.type : [s.type]).filter((ty: any) => typeof ty === 'string')
+    if (types.length && !types.some((ty: string) => matchesType(v, ty))) {
+      return `Expected ${types.filter((ty: string) => ty !== 'null').join(' | ') || 'null'}`
+    }
+  }
+  if (typeof v === 'string') return v.length > s.maxLength ? 'Len > max' : undefined
+  if (Array.isArray(v)) return v.length > s.maxItems ? 'Array too long' : undefined
+  if (typeof v === 'object' && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
+    return 'Too many props'
+  }
+}
+
 // plain assignment would let a key named '__proto__' REPLACE the target's
 // prototype with attacker data — define that one as an own data property
 // instead (plain assignment for everything else; defineProperty on every
@@ -795,7 +825,7 @@ export interface ValidateOptions {
   onError?: ErrorHandler
   /**
    * Defaults to `true`: every item is checked. `false` SAMPLES an array or
-   * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
+   * dictionary of 194+ items (97-145 of them), so most single bad items
    * pass. Only for large data you already trust. Nothing but `false` samples.
    */
   strict?: boolean
@@ -812,8 +842,9 @@ const wantsFullScan = (opts: ValidateOptions | FilterOptions | ErrorHandler | un
  * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
  * throws on a well-formed schema.
  *
- * Checks every item, so it is O(size of the data). `{ strict: false }` samples
- * large arrays and dictionaries in O(1) instead; see {@link ValidateOptions}.
+ * Checks every item, so it takes time proportional to the data (for a sparse
+ * array, to its `length`; cap that with `maxItems`). `{ strict: false }`
+ * samples large arrays and dictionaries instead; see {@link ValidateOptions}.
  * (Through 1.15.0 sampling was the default.)
  *
  * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`
@@ -853,7 +884,7 @@ export function validateResolved(
   const onError = typeof opts === 'function' ? opts : opts?.onError
   const fullScan = wantsFullScan(opts)
 
-  const path: string[] = []
+  const path: (string | number)[] = []
 
   const err = (msg: string) => {
     if (onError) onError(path.join('.') || 'root', msg)
@@ -865,6 +896,17 @@ export function validateResolved(
     // false accepts nothing — `properties: { key: false }` forbids the key
     if (s === true) return true
     if (s === false) return err('Schema forbids value')
+
+    // fall through when it fits: const/enum pin the value, siblings still apply
+    if (s.const !== undefined || s.enum !== undefined) {
+      const pinned = pinRefusal(v, s)
+      if (pinned) return err(pinned)
+    }
+
+    if (Array.isArray(s.anyOf) || Array.isArray(s.oneOf)) {
+      const refusal = capRefusal(v, s)
+      if (refusal) return err(refusal)
+    }
 
     if (Array.isArray(s.anyOf)) {
       let matched = false
@@ -879,7 +921,7 @@ export function validateResolved(
       }
       if (!matched) return err('Union mismatch')
       // anyOf is a constraint, not the whole schema — sibling keywords
-      // (const, min/max, properties, $predicate, …) still apply below
+      // (min/max, properties, $predicate, …) still apply below
     }
 
     if (Array.isArray(s.oneOf)) {
@@ -898,23 +940,6 @@ export function validateResolved(
       }
       if (matches !== 1) return err(`oneOf: matched ${matches} branches, need exactly 1`)
       // like anyOf, a constraint not the whole schema — siblings still apply
-    }
-
-    if (s.const !== undefined) {
-      if (v !== s.const) return err('Const mismatch')
-      // fall through: const pins the value, siblings still apply
-    }
-
-    // enum applies to EVERY instance including null (like const above), so it
-    // must run before the null early-out — null passes only if the enum lists
-    // it. undefined falls through to the type-based handling below, unless
-    // there is no type to handle it: then the enum decides, as const does.
-    if (
-      Array.isArray(s.enum) &&
-      (v !== undefined || s.type === undefined) &&
-      !s.enum.includes(v)
-    ) {
-      return err('Enum mismatch')
     }
 
     // Handle null - check if schema expects null (type: 'null' without x-tjs-undefined)
@@ -1085,7 +1110,7 @@ export function validateResolved(
 
       if (Array.isArray(s.items)) {
         for (let i = 0; i < s.items.length; i++) {
-          path.push(String(i))
+          path.push(i)
           if (!walk(v[i], s.items[i])) {
             path.pop()
             return false
@@ -1096,7 +1121,7 @@ export function validateResolved(
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE)
         for (let i = 0; i < len; i += step) {
           const idx = step > 1 && i > len - 1 - step ? len - 1 : i
-          path.push(String(idx))
+          path.push(idx)
           const ok = walk(v[idx], s.items)
           path.pop()
           if (!ok) return false
@@ -1131,8 +1156,9 @@ export interface FilterOptions {
   onError?: ErrorHandler
   /**
    * Defaults to `true`: every item is checked. `false` SAMPLES an array or
-   * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
-   * pass. Only for large data you already trust. Nothing but `false` samples.
+   * dictionary of 194+ items (97-145 of them), so most single bad items
+   * pass, and a union branch chosen from the sample can shed keys that other rows
+   * need. Only for large data you already trust. Nothing but `false` samples.
    */
   strict?: boolean
   /** @deprecated Use `strict` instead. */
@@ -1389,6 +1415,8 @@ function stripSchema(rest: any, branch: any): any {
 // as if it had said no.
 const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: PredicateScope): boolean => {
   try {
+    // the siblings' cheap checks first, since the branch may not be cheap
+    if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest))) return false
     const scope: PredicateScope = {}
     const ok =
       validateResolved(v, branch, { strict: fullScan }, scope) &&

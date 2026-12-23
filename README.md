@@ -34,9 +34,13 @@ Until now an array or dictionary of 194 or more items was *sampled* unless you p
 | `{ strict: false }` | sampled | unchanged |
 | `{ strict: 0 }`, `{ strict: null }`, `{ strict: '' }` (from a parsed config, say) | sampled | **every item** |
 
-**What you may see:** data that passed before can fail, because a bad item was never looked at; and a large collection takes time proportional to its size (roughly 0.14 ms per 1,000 small objects) instead of a constant. Collections of 193 items or fewer behave exactly as before.
+**What you may see:** data that passed before can fail, because a bad item was never looked at; and `validate` on a large collection now takes time proportional to its size. Expect roughly 0.1–0.4 ms per 1,000 small objects, depending on the runtime and how warm it is, and about 0.8 ms per 1,000 for `filter`, which has always copied everything. Anything you attach to an item runs once per item: a `$predicate` on the items of a 100,000-item list was called 98 times and is now called 100,000 times. Collections of 193 items or fewer behave exactly as before.
 
-**Migration:** nothing, for most code. Where you want the old speed on large data you already trust, say so: `validate(data, schema, { strict: false })`. You can drop `{ strict: true }`, or keep it for readers and for older versions.
+`filter` can also *keep* keys it used to drop. On a list of 194 or more rows inside an `anyOf`/`oneOf`, it could pick a branch from a sample of the rows, then strip every row to that branch. It now looks at all of them.
+
+**Migration:** nothing, for most code. Where you want the old speed on large data you already trust, say so: `validate(data, schema, { strict: false })`. For data you don't trust, put `maxItems` or `maxProperties` in the schema to cap the work. You can drop `{ strict: true }`, or keep it for older versions: on 1.5.0–1.15.x it gives you this behavior. On anything older, upgrade, because `strict` was ignored before 1.2.0 and didn't reach inside unions until 1.5.0.
+
+**If two copies of this library are installed,** the default belongs to the copy that does the checking. `User.validate(data)` runs the copy that built `User`, so a schema built by an older one still samples; `validate(data, User)` from 1.16.0 checks every item whoever built it.
 
 ### To 1.15.0 (from 1.14.x) — `date-time` reads the offset; three small tightenings
 
@@ -287,10 +291,10 @@ z.object({ email: z.string().email(), age: z.number().int().min(0) })
 | Output | Native JSON Schema | Proprietary | Native JSON Schema |
 | JSON Schema spec | Practical subset | N/A (not JSON Schema) | Draft 2020-12 compliant |
 | Syntax | `s.email` | `z.string().email()` | `Type.String({ format: 'email' })` |
-| Bundle | ~10kB (or ~1.6kB, `/infer` only) | ~14kB | ~64kB |
+| Bundle | ~11kB (or ~1.6kB, `/infer` only) | ~14kB | ~64kB |
 | Schema objects | Plain JSON (~200B) | Class instances (~3-5KB) | JSON Schema objects |
 | Runtime deps | 0 | 0 | 0 |
-| Performance | On par with Zod; O(1) if you opt in to sampling | O(n) | JIT compiled (~32x faster full scan) |
+| Performance | About as fast as Zod, or a little faster; sampling is opt-in | O(n) | JIT compiled (~32x faster than ours) |
 | Runtime schemas | **Yes (direct)** | No | Yes (with preprocessing) |
 | Uses `eval` / `new Function()` | No | No | Optional (JIT compiler) |
 | Test coverage | ~97% (covers YOUR schemas) | Battle-tested | Battle-tested |
@@ -318,8 +322,8 @@ compiled.Check(data)
 **Runtime schema benchmark (100k items, one cold run, every item checked):**
 ```
 tosijs (direct):     40ms    ← zero preprocessing
-TypeBox (interp):    18ms    after 0.2ms of Kind injection
-TypeBox (JIT):       1.8ms   after 0.5ms of injection + compile (needs new Function)
+TypeBox (interp):    17ms    after 0.3ms of Kind injection
+TypeBox (JIT):       1.8ms   after 0.6ms of injection + compile (needs new Function)
 Zod:                 not possible
 ```
 
@@ -339,7 +343,7 @@ This matters for:
 
 ### JSON Schema Coverage
 
-tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~10kB bundle (tree-shakeable — see below) vs spec compliance.
+tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~11kB bundle (tree-shakeable — see below) vs spec compliance.
 
 **Supported:** `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf` (unions), `oneOf` (exactly-one), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `additionalProperties`, `format` (`email`, `uuid`, `uri`, `ipv4`, `date`, `date-time` — RFC 3339, `emoji`), boolean schemas (`true`/`false`), `$predicate` (with a registered evaluator), `default`, `title`, `description`
 
@@ -374,7 +378,7 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - You have a fixed set of schemas known at startup (compile once, validate millions)
 - You need maximum validation throughput (high-traffic APIs, real-time pipelines)
 - You're building with Fastify or Elysia (native TypeBox support)
-- Bundle size isn't a primary concern (~64kB vs ~10kB)
+- Bundle size isn't a primary concern (~64kB vs ~11kB)
 - Note: JIT mode uses `new Function()`, but interpreted mode (`Value.Check()`) works in CSP environments at ~18x slower
 
 ### When to Use tosijs-schema
@@ -480,7 +484,9 @@ validate(data, schema) // boolean
 filter(data, schema)   // the stripped data, or an Error
 ```
 
-Both check every item, so they take time proportional to the size of the data. `maxProperties` and the other counts are always enforced.
+Both check every item, so they take time proportional to the size of the data. `maxProperties` and the other counts are always enforced, and `type`, `maxLength`, `maxItems` and `maxProperties` are checked before a node's `anyOf`/`oneOf`, so they cap what its branches have to do.
+
+**Put `maxItems` on arrays you receive by structured clone** (`postMessage`, IndexedDB). A sparse array of length 4 billion is a few bytes there, and if its item schema accepts `undefined`, every index is visited. JSON can't express one.
 
 ### Sampling large, trusted data: `{ strict: false }`
 
@@ -488,7 +494,7 @@ Both check every item, so they take time proportional to the size of the data. `
 validate(data, schema, { strict: false })
 ```
 
-An array or dictionary of up to 193 items is still checked in full. Past that, 97–145 evenly spaced items are checked, always including the first and last, so the cost is O(1) however long it is. **One bad item in a long list will usually pass.** The positions depend only on the length, so anyone who controls the data knows where not to look: never sample request bodies, agent output, or anything else that crosses a trust boundary. Only the literal `false` samples; any other value checks everything. Through 1.15.x sampling was the default.
+An array or dictionary of up to 193 items is still checked in full. Past that, 97–145 evenly spaced items are checked, always including the first and last. For `validate` on an array that makes the cost constant. A dictionary still has to list its keys, and `filter` still copies everything, so those only get cheaper. **One bad item in a long list will usually pass.** The positions depend only on the length, so anyone who controls the data knows where not to look: never sample request bodies, agent output, or anything else that crosses a trust boundary. Only the literal `false` samples; any other value checks everything. Through 1.15.x sampling was the default.
 
 ### Error Handling
 
@@ -499,7 +505,6 @@ validate(data, schema, (path, msg) => {
 
 // Or with options
 validate(data, schema, {
-  strict: false,
   onError: (path, msg) => console.error(path, msg)
 })
 ```
@@ -569,14 +574,14 @@ Import only what you use. The package is `sideEffects: false` and each concern i
 | You import | Pulls in | gzipped |
 | --- | --- | --- |
 | `inferSchema` (from `tosijs-schema/infer`) | just inference | **~1.6 kB** |
-| `validate` | the validator | ~4.2 kB |
-| `s` (builder) | builder + validator | ~4.1 kB |
-| `filter` | validator + filter | ~5.4 kB |
-| `diff` | validator + schema diff | ~4.5 kB |
-| `agentContract` | validator + contract layer | ~6.6 kB |
-| everything | the whole library | ~10.5 kB |
+| `validate` | the validator | ~4.4 kB |
+| `s` (builder) | builder + validator | ~4.2 kB |
+| `filter` | validator + filter | ~5.6 kB |
+| `diff` | validator + schema diff | ~4.7 kB |
+| `agentContract` | validator + contract layer | ~6.8 kB |
+| everything | the whole library | ~10.6 kB |
 
-`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~1.6 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 4.1–6.6 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
+`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~1.6 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 4.2–6.8 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
 
 ## Agent Contracts
 
@@ -639,7 +644,7 @@ Through 1.13.0 the matcher was a string-prefix test, and a respelled multi-segme
 
 **What a check costs, and how to call it.** `check()` validates the whole proposed root, strictly, on every call, so each write is O(size of the root). Two consequences:
 - **Send one proposal per transaction, not one per path.** A surface that applies N field writes to one root and checks each one separately pays O(N × root size) to say the same thing N times. Assemble the new root once, then `check` it once.
-- **Contract fine-grained roots.** `app.order` is cheaper to judge per write than `app`, and a huge root that rarely changes as a whole is the case `{ strict: false }` exists for (sampled validation: O(1) on arrays and dictionaries of 194 or more items, at the cost of exhaustiveness).
+- **Contract fine-grained roots.** `app.order` is cheaper to judge per write than `app`, and a huge root that rarely changes as a whole is the case `{ strict: false }` exists for (sampled validation: 97–145 items checked however long the collection, at the cost of exhaustiveness).
 
 **`describe()` output carries this library's extension keys.** The plain-JSON contract keeps `$predicate`, `$counterexamples`, `$inferred` and any `x-*` keys, so a remote reader sees everything the gate enforces. Most JSON Schema tools ignore unknown keywords, but Ajv's default `strict` mode throws on them. Construct it with `new Ajv({ strict: false })` (or `strictSchema: false`), or strip `$`-prefixed keys before handing the contract to a strict validator. Stripping `$predicate` means that validator won't enforce what the gate does.
 
@@ -756,29 +761,29 @@ No `zod-to-json-schema`. No conversion artifacts. Fewer tokens.
 
 ```
 [Array 1M items]                        Hot JIT
-  tosijs (default):    138ms            (on par with Zod)
-  tosijs (sampling):   0.2ms            (checks 98 items, not 1M)
-  TypeBox (JIT):       4.3ms            (33x vs Zod)
-  TypeBox (interp):    87ms             (1.6x vs Zod)
+  tosijs (default):    118ms            (1.2x vs Zod)
+  tosijs (sampling):   0.05ms           (checks 98 items, not 1M)
+  TypeBox (JIT):       3.6ms            (39x vs Zod)
+  TypeBox (interp):    88ms             (1.6x vs Zod)
   Zod:                 142ms
 
 [Dict 100k keys]                        Hot JIT
-  tosijs (default):    20ms             (1.3x vs Zod)
+  tosijs (default):    17ms             (1.6x vs Zod)
   tosijs (sampling):   1.7ms            (checks 98 values, not 100k)
-  TypeBox (JIT):       4.6ms            (5x vs Zod)
-  TypeBox (interp):    13ms             (1.9x vs Zod)
-  Zod:                 25ms
+  TypeBox (JIT):       4.5ms            (6x vs Zod)
+  TypeBox (interp):    12ms             (2.2x vs Zod)
+  Zod:                 27ms
 ```
 
-Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (December 2026). Earlier versions of this table had a full scan at 2x Zod's speed; the current versions are about even.
+Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (December 2026). Earlier versions of this table had a full scan at 2x Zod's speed, against an older Zod.
 
-**Key insight:** TypeBox's JIT compilation produces the fastest full check, at the cost of `new Function`. tosijs-schema checks at about Zod's speed with nothing to compile, and can sample a large trusted collection in O(1) when you ask it to.
+**Key insight:** TypeBox's JIT compilation produces the fastest full check, at the cost of `new Function`. tosijs-schema checks at about Zod's speed with nothing to compile, and can sample a large trusted collection when you ask it to.
 
 ## Design Decisions
 
 | Decision | Rationale |
 |----------|-----------|
-| Every item checked by default (v1.16.0) | A caller who writes `validate` expects a check. Sampling by default had let bad data through in two of our own projects |
+| Every item checked by default (v1.16.0) | A caller who writes `validate` expects a check. Two of our own projects had used the sampling default to check data they didn't trust |
 | Sampling is opt-in, `{ strict: false }` | Checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last |
 | `maxProperties` enforced in every mode (v1.9.0) | O(N) in own keys, counting non-enumerable ones too (v1.11.0 — the earlier `max+1` short-circuit can't see keys `for..in` skips); only schemas that declare a count keyword pay it |
 | `additionalProperties: false` enforced (since v1.5.0) | Unknown keys are refused; previously a falsy-check bug skipped this — use `filter()` for lenient intake that strips extras instead |
@@ -789,15 +794,15 @@ Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (Decemb
 ```
 File             | % Funcs | % Lines | Uncovered Line #s
 -----------------|---------|---------|-------------------
-All files        |   99.78 |   99.83 |
+All files        |   99.79 |   99.84 |
  src/contract.ts |  100.00 |  100.00 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   98.88 |   99.17 | 430-436
+ src/schema.ts   |   98.94 |   99.19 | 430-436
 ```
 
-406 tests, 1966 assertions.
+412 tests, 4957 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

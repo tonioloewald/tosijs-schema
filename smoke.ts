@@ -88,6 +88,8 @@ const checks: Array<[string, boolean]> = [
   ['infer subpath works', inferSchema({ q: 1 }).type === 'object'],
   // each release's payload, named (habit from the v1.9.1 review): a consumer
   // must be able to reach what the release added, through the package name
+  ['1.16.0: validate checks every item', validate(Array.from({ length: 500 }, (_, i) => (i === 3 ? 'x' : i)), { type: 'array', items: { type: 'number' } }) === false],
+  ['1.16.0: filter checks every item', filter(Array.from({ length: 500 }, (_, i) => (i === 3 ? 'x' : i)), { type: 'array', items: { type: 'number' } }) instanceof Error],
   ['1.15.0: contractValidator says why', (contractValidator('x', { type: 'number' }) as Error).message === 'root: Expected number'],
   ['1.9.1: affectedRoots + unknownPath refuse', agentContract({ 'x': S.schema }, { unknownPath: 'refuse' }).affectedRoots('x.a').length === 1],
   ['1.12.0: builders are branded', isBuilder(S) && (S as any)[BUILDER] === true],

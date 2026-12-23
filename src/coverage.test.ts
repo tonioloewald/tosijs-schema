@@ -1,6 +1,6 @@
 import { describe, test, expect, afterAll } from 'bun:test'
 import { s, validate, diff, filter, setWarnings, setPredicateEvaluator, BUILDER, isBuilder } from './schema'
-import { agentContract, checkExamples } from './contract'
+import { agentContract, checkExamples, contractValidator } from './contract'
 import { M } from './monad'
 import { unsampledBadArray } from './test-helpers'
 
@@ -1406,6 +1406,24 @@ describe('every item by default; sampling by request (v1.16.0, board #5087)', ()
     expect(filter(bad, { anyOf: [list.schema, { type: 'string' }] })).toBeInstanceOf(Error)
     for (const key of ['anyOf', 'oneOf']) expect(validate(bad, { [key]: [list.schema] })).toBeFalse()
     await expect(M.func(list, s.number, (x) => x.length)(bad as any)).rejects.toThrow('Input validation failed')
+    await expect(M.func(s.number, list, () => bad as any)(1)).rejects.toThrow('Output validation failed')
+  })
+
+  test('filter picks a union branch from every row, not a sample of them', () => {
+    const row = (props: any) => ({ type: 'array', items: { type: 'object', properties: props, additionalProperties: false, required: Object.keys(props) } })
+    // only row 3 rules out the first branch, and a sample never looks at it
+    const rows = Array.from({ length: 500 }, (_, i) => ({ a: i === 3 ? 'x' : i, b: i }))
+    const branches = [row({ a: { type: 'number' } }), row({ a: {}, b: {} })]
+    for (const siblings of [{}, { type: 'array', maxItems: 500 }]) {
+      expect(filter(rows, { ...siblings, anyOf: branches })).toEqual(rows)
+      expect((filter(rows, { ...siblings, anyOf: branches }, { strict: false }) as any[])[0]).toEqual({ a: 0 })
+    }
+    // the trial against the siblings too: only they refuse row 3, and only
+    // while it keeps `b`, so the second branch is the one that fits
+    const some = Array.from({ length: 500 }, (_, i) => (i === 3 ? { a: i, b: i } : { a: i }))
+    const open = (props: any) => ({ items: { type: 'object', properties: props } })
+    const capped = { type: 'array', items: { type: 'object', maxProperties: 1 }, anyOf: [open({ a: {}, b: {} }), open({ a: {} })] }
+    expect(filter(some, capped)).toEqual(some.map(({ a }) => ({ a })))
   })
 
   test('{ strict: false }: every item up to 193; from 194, 97-145 of them with both ends', () => {
@@ -1417,6 +1435,77 @@ describe('every item by default; sampling by request (v1.16.0, board #5087)', ()
         const seen = checked(n, dict, sample)
         expect(seen.size).toBeWithin(97, 146)
         expect(seen.has(0) && seen.has(n - 1)).toBe(true)
+      }
+    }
+  })
+})
+
+describe('caps are checked before a union\'s branches (v1.16.0)', () => {
+  const reasonOf = (value: unknown, schema: any) => {
+    const reasons: string[] = []
+    const ok = validate(value, schema, (path, msg) => reasons.push(`${path}: ${msg}`))
+    return ok ? true : reasons.join('; ')
+  }
+
+  test('an evaluator in a branch never sees a value the siblings refuse', () => {
+    const seen: unknown[] = []
+    const prev = setPredicateEvaluator((_source, v) => (seen.push(v), true))
+    try {
+      for (const key of ['anyOf', 'oneOf']) {
+        const branches = [{ $predicate: 'p' }]
+        const refused: [unknown, any, string][] = [
+          ['x'.repeat(11), { type: 'string', maxLength: 10 }, 'Len > max'],
+          ['x'.repeat(11), { maxLength: 10 }, 'Len > max'],
+          [5, { type: 'string' }, 'Expected string'],
+          [5, { type: ['string', 'null'] }, 'Expected string'],
+          [5, { type: 'null' }, 'Expected null'],
+          [[1, 2], { type: 'array', maxItems: 1 }, 'Array too long'],
+          ['b', { enum: ['a'] }, 'Enum mismatch'],
+          ['b', { const: 'a' }, 'Const mismatch'],
+        ]
+        for (const [value, siblings, why] of refused) {
+          expect(reasonOf(value, { ...siblings, [key]: branches })).toBe(`root: ${why}`)
+          expect((filter(value, { ...siblings, [key]: branches }) as Error).message).toBe(`root: ${why}`)
+        }
+        expect(reasonOf({ a: 1, b: 1 }, { type: 'object', maxProperties: 1, [key]: branches })).toBe('root: Too many props')
+      }
+      expect(seen).toEqual([])
+    } finally {
+      setPredicateEvaluator(prev)
+    }
+  })
+
+  test('the cap bounds a quadratic pattern in a branch', () => {
+    const schema = { type: 'string', maxLength: 254, anyOf: [{ pattern: '^[^@]+@[^@]+$' }, { pattern: '(@+)+x$' }] }
+    const long = '@'.repeat(40_000)
+    const t = performance.now()
+    expect(validate(long, schema)).toBeFalse()
+    expect(filter(long, schema)).toBeInstanceOf(Error)
+    expect(contractValidator(long, schema)).toBeInstanceOf(Error)
+    expect(performance.now() - t).toBeLessThan(250)
+  })
+
+  test('filter may still strip data down to fit a cap', () => {
+    const closed = { type: 'object', properties: { a: {} }, additionalProperties: false }
+    for (const key of ['anyOf', 'oneOf']) {
+      expect(filter({ a: 1, b: 2 }, { type: 'object', maxProperties: 1, [key]: [closed] })).toEqual({ a: 1 })
+    }
+  })
+
+  test('asking early never changes the answer', () => {
+    // the caps are written twice (here and in the walk): an `anyOf` that
+    // accepts everything must change nothing
+    const values = [null, undefined, 0, 1.5, NaN, '', 'ab', 'abc', [], [1], [1, 2], {}, { a: 1 }, { a: 1, b: 2 }, true]
+    const types = [undefined, 'string', 'number', 'integer', 'array', 'object', 'boolean', 'null', ['string', 'null'], ['null'], ['array', 'object'], [], [7], 'nope']
+    const caps = [{}, { maxLength: 2 }, { maxItems: 1 }, { maxProperties: 1 }, { maxLength: 0, maxItems: 0, maxProperties: 0 }, { enum: ['ab', null] }, { const: 1.5 }]
+    for (const type of types) {
+      for (const cap of caps) {
+        const plain: any = type === undefined ? { ...cap } : { type, ...cap }
+        for (const v of values) {
+          for (const union of [{ anyOf: [true] }, { oneOf: [true] }]) {
+            expect([plain, v, validate(v, { ...plain, ...union })]).toEqual([plain, v, validate(v, plain)])
+          }
+        }
       }
     }
   })

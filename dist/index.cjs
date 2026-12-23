@@ -414,6 +414,24 @@ var warnExpensive = () => {
   console.warn("[tosijs-schema] `oneOf` is validated by trying every branch (no short-circuit, unlike `anyOf`) — for a discriminated union, `anyOf` is cheaper. Silence with setWarnings(false). This warns once per process.");
 };
 var matchesType = (v, ty) => ty === "integer" ? typeof v === "number" && Number.isInteger(v) : ty === "array" ? Array.isArray(v) : ty === "object" ? typeof v === "object" && !Array.isArray(v) : ty === "number" ? typeof v === "number" : typeof v === ty;
+var pinRefusal = (v, s) => s.const !== undefined && v !== s.const ? "Const mismatch" : Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !s.enum.includes(v) ? "Enum mismatch" : undefined;
+var capRefusal = (v, s) => {
+  if (v === null || v === undefined)
+    return;
+  if (s.type !== undefined) {
+    const types = (Array.isArray(s.type) ? s.type : [s.type]).filter((ty) => typeof ty === "string");
+    if (types.length && !types.some((ty) => matchesType(v, ty))) {
+      return `Expected ${types.filter((ty) => ty !== "null").join(" | ") || "null"}`;
+    }
+  }
+  if (typeof v === "string")
+    return v.length > s.maxLength ? "Len > max" : undefined;
+  if (Array.isArray(v))
+    return v.length > s.maxItems ? "Array too long" : undefined;
+  if (typeof v === "object" && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
+    return "Too many props";
+  }
+};
 var setKey = (o, k, v) => {
   if (k === "__proto__") {
     Object.defineProperty(o, k, {
@@ -504,6 +522,16 @@ function validateResolved(val, schema, opts, sharedScope) {
       return true;
     if (s === false)
       return err("Schema forbids value");
+    if (s.const !== undefined || s.enum !== undefined) {
+      const pinned = pinRefusal(v, s);
+      if (pinned)
+        return err(pinned);
+    }
+    if (Array.isArray(s.anyOf) || Array.isArray(s.oneOf)) {
+      const refusal = capRefusal(v, s);
+      if (refusal)
+        return err(refusal);
+    }
     if (Array.isArray(s.anyOf)) {
       let matched = false;
       for (const sub of s.anyOf) {
@@ -531,13 +559,6 @@ function validateResolved(val, schema, opts, sharedScope) {
       }
       if (matches !== 1)
         return err(`oneOf: matched ${matches} branches, need exactly 1`);
-    }
-    if (s.const !== undefined) {
-      if (v !== s.const)
-        return err("Const mismatch");
-    }
-    if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !s.enum.includes(v)) {
-      return err("Enum mismatch");
     }
     if (v === null) {
       const expectsNull = s.type === "null" && !s["x-tjs-undefined"];
@@ -675,7 +696,7 @@ function validateResolved(val, schema, opts, sharedScope) {
         return err("Array too long");
       if (Array.isArray(s.items)) {
         for (let i = 0;i < s.items.length; i++) {
-          path.push(String(i));
+          path.push(i);
           if (!walk(v[i], s.items[i])) {
             path.pop();
             return false;
@@ -686,7 +707,7 @@ function validateResolved(val, schema, opts, sharedScope) {
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE);
         for (let i = 0;i < len; i += step) {
           const idx = step > 1 && i > len - 1 - step ? len - 1 : i;
-          path.push(String(idx));
+          path.push(idx);
           const ok = walk(v[idx], s.items);
           path.pop();
           if (!ok)
@@ -869,6 +890,8 @@ function stripSchema(rest, branch) {
 }
 var fitsBoth = (v, rest, branch, fullScan, trial) => {
   try {
+    if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest)))
+      return false;
     const scope = {};
     const ok = validateResolved(v, branch, { strict: fullScan }, scope) && (rest === null || validateResolved(v, rest, { strict: fullScan }, scope));
     if (scope.refused === undefined)
@@ -1391,7 +1414,7 @@ var contractValidator = (value, schema) => {
 var agentContract = (schemas, options) => {
   const rawStrict = options?.strict;
   if (rawStrict !== undefined && typeof rawStrict !== "boolean") {
-    throw new Error(`agentContract: strict must be a boolean, got ${JSON.stringify(rawStrict)} — ` + `a non-boolean would coerce this gate into sampling, which is the fail-open ` + `a gate must not have`);
+    throw new Error(`agentContract: strict must be a boolean, got ${JSON.stringify(rawStrict)} — ` + `only the literal false samples, so anything else is a mistake in configuration`);
   }
   const strict = rawStrict ?? true;
   const rawUnknownPath = options?.unknownPath;

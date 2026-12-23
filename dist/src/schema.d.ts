@@ -266,7 +266,7 @@ export interface ValidateOptions {
     onError?: ErrorHandler;
     /**
      * Defaults to `true`: every item is checked. `false` SAMPLES an array or
-     * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
+     * dictionary of 194+ items (97-145 of them), so most single bad items
      * pass. Only for large data you already trust. Nothing but `false` samples.
      */
     strict?: boolean;
@@ -277,8 +277,9 @@ export interface ValidateOptions {
  * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
  * throws on a well-formed schema.
  *
- * Checks every item, so it is O(size of the data). `{ strict: false }` samples
- * large arrays and dictionaries in O(1) instead; see {@link ValidateOptions}.
+ * Checks every item, so it takes time proportional to the data (for a sparse
+ * array, to its `length`; cap that with `maxItems`). `{ strict: false }`
+ * samples large arrays and dictionaries instead; see {@link ValidateOptions}.
  * (Through 1.15.0 sampling was the default.)
  *
  * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`
@@ -289,8 +290,9 @@ export interface FilterOptions {
     onError?: ErrorHandler;
     /**
      * Defaults to `true`: every item is checked. `false` SAMPLES an array or
-     * dictionary of 194+ items (97-145 of them, O(1)), so most single bad items
-     * pass. Only for large data you already trust. Nothing but `false` samples.
+     * dictionary of 194+ items (97-145 of them), so most single bad items
+     * pass, and a union branch chosen from the sample can shed keys that other rows
+     * need. Only for large data you already trust. Nothing but `false` samples.
      */
     strict?: boolean;
     /** @deprecated Use `strict` instead. */

@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [1.16.0] — 2026-12-23
 
 **BREAKING: `validate` and `filter` check every item by default.** See README
-"Upgrading → To 1.16.0" and DECISIONS.md.
+"Upgrading → To 1.16.0" and the
+[decision record](https://github.com/tonioloewald/tosijs-schema/blob/main/DECISIONS.md).
 
 ### Changed — BREAKING
 
@@ -21,17 +22,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     after `false`.
   - A falsy `strict` that isn't `false` (`0`, `''`, `null`) used to sample. It
     now checks everything.
-  - Cost is proportional to the size of the data: about 0.14 ms per 1,000
-    small objects, where a sample was constant.
-  - **Migration:** none for most code; `{ strict: true }` still works. To keep
-    sampling large data you already trust, pass `{ strict: false }`.
+  - Cost is now proportional to the size of the data: roughly 0.1–0.4 ms per
+    1,000 small objects for `validate`, and about 0.8 ms for `filter`. A
+    `$predicate` or `pattern` on an item runs once per item. Cap untrusted data
+    with `maxItems` or `maxProperties`.
+  - `filter` can keep keys it used to drop. With 194 or more rows inside an
+    `anyOf`/`oneOf` it could choose a branch from a sample and strip every row
+    to it.
+  - **Migration:** none for most code. To keep sampling large data you already
+    trust, pass `{ strict: false }`. `{ strict: true }` still works, and gives
+    you this behavior on 1.5.0–1.15.x; on anything older, upgrade.
+  - With two copies installed, a builder's own `.validate` uses the default of
+    the copy that built it.
   - `agentContract`, `contractValidator`, `checkExamples` and `M.func` already
     checked every item and are unchanged.
 
+### Fixed
+
+- **A size cap or `type` beside an `anyOf`/`oneOf` is checked before the
+  branches run.** `{ type: 'string', maxLength: 254, anyOf: [{ pattern: … }, …] }`
+  used to run its patterns on input of any length first: 40,000 characters took
+  0.2 to 1.2 s, depending on the patterns, and now take under a millisecond.
+  Nothing invalid was accepted.
+  - A `$predicate` in a branch no longer sees a value its union's siblings
+    refuse. The 1.15.0 entry said an evaluator "no longer sees input over the
+    schema's own limits", which was true only of the predicate's own node.
+  - The reason reported changes with it: `Len > max` where it was
+    `Union mismatch`.
+- Array indexes in the error path are no longer turned into strings on every
+  item. A full check of a large array of objects is about 15% faster, and of
+  plain numbers about 3 times.
+
+### Docs
+
+- The documentation called sampling O(1). That holds for `validate` on an
+  array. A sampled dictionary still lists its keys, and `filter` always copies.
+
 ### Size
 
-+3 B gzipped for the whole bundle (10698 → 10701 B), and at most +11 B for any
-single import.
+The whole bundle is 10878 B gzipped (+180 B), and each single import is up by
+about 160 B, almost all of it the early check beside unions. The docs now say
+~11kB for the whole library.
 
 ## [1.15.0] — 2026-12-23
 
