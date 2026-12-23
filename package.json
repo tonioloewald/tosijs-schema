@@ -27,7 +27,7 @@
       "default": "./dist/infer.js"
     }
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
   "sideEffects": false,
   "repository": {
     "type": "git",
@@ -37,6 +37,8 @@
     "dist",
     "CHANGELOG.md",
     "llms.txt",
+    "LICENSE-CONTENT",
+    "LICENSE-LOGOS",
     "!dist/**/.metadata_never_index"
   ],
   "devDependencies": {
