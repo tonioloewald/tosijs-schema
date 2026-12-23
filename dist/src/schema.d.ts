@@ -64,9 +64,12 @@ export interface JSONSchema {
      * registered via {@link setPredicateEvaluator}, so this library stays zero-dep
      * (the predicate engine lives in the consumer, e.g. `tjs-lang`).
      *
-     * Predicates run against TYPE-VALID values only and never against
-     * `null`/`undefined` (those are settled by `type` first) — encode
-     * null-handling in the type, not the predicate.
+     * A predicate runs last, only on a value that already matches the node's
+     * other keywords, and never on `null`/`undefined` (those are settled by
+     * `type` first) — encode null-handling in the type, not the predicate.
+     *
+     * It is CODE. An evaluator should run only sources the host trusts
+     * (`trustPredicate(source)` in tjs-lang), never one that arrived as data.
      */
     $predicate?: string;
     /**
@@ -91,8 +94,12 @@ export interface JSONSchema {
  * Evaluates a `$predicate` source against a value. Registered by a consumer that
  * has a predicate engine (e.g. `tjs-lang`'s `createPredicateEvaluator()`), so
  * this library carries no such dependency. Must fail closed (return `false`) on
- * an unverifiable/unsafe source rather than throw, and can say that it did not
- * judge the value through its {@link PredicateScope}.
+ * an unverifiable/unsafe source rather than throw. Only `true` accepts.
+ *
+ * An evaluator that can't judge a value MUST also say so, by setting
+ * `scope.refused` ({@link PredicateScope}): a bare `false` reads as "the
+ * predicate ran and said no", which a `oneOf` takes as a branch that did not
+ * match.
  */
 export type PredicateEvaluator = (source: string, value: unknown, scope?: PredicateScope) => boolean;
 /**
@@ -105,7 +112,8 @@ export type PredicateEvaluator = (source: string, value: unknown, scope?: Predic
  * union when the node is inside a branch.
  *
  * {@link filter} runs several validations (each branch trial has its own
- * stripped candidate), so each has its own scope.
+ * stripped candidate), so each has its own scope. It returns an `Error` when
+ * the branch it would strip against was not judged.
  */
 export interface PredicateScope {
     refused?: string;
@@ -265,7 +273,8 @@ export interface ValidateOptions {
     fullScan?: boolean;
 }
 /**
- * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never throws.
+ * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
+ * throws on a well-formed schema.
  *
  * **By default an array or dictionary of 194+ items is SAMPLED, not checked in
  * full**, at positions anyone can compute from its length. Pass

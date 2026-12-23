@@ -42,6 +42,11 @@ practices: file, don't fix — never edit the other repo from here).
   a bypass through 1.13.x) but unexplained. Suggests routing with
   `contract.affectedRoots?.(path)`. Filed 2026-10-25, owner OK'd.
 
+- tjs-lang board [#5796](https://virta.tosijs.net/?5796),
+  [#5797](https://virta.tosijs.net/?5797) — INCOMING, with a patch: a scope per
+  validation, and `scope.refused`. Shipped in 1.15.0. It takes effect once
+  tjs-lang's `createPredicateEvaluator` sets it.
+
 ## Third-party upstream
 
 - **Bun: `bun build --outfile` ignores the output path when a sourcemap is

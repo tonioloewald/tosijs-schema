@@ -202,9 +202,12 @@ export interface JSONSchema {
    * registered via {@link setPredicateEvaluator}, so this library stays zero-dep
    * (the predicate engine lives in the consumer, e.g. `tjs-lang`).
    *
-   * Predicates run against TYPE-VALID values only and never against
-   * `null`/`undefined` (those are settled by `type` first) — encode
-   * null-handling in the type, not the predicate.
+   * A predicate runs last, only on a value that already matches the node's
+   * other keywords, and never on `null`/`undefined` (those are settled by
+   * `type` first) — encode null-handling in the type, not the predicate.
+   *
+   * It is CODE. An evaluator should run only sources the host trusts
+   * (`trustPredicate(source)` in tjs-lang), never one that arrived as data.
    */
   $predicate?: string
   /**
@@ -232,8 +235,12 @@ export interface JSONSchema {
  * Evaluates a `$predicate` source against a value. Registered by a consumer that
  * has a predicate engine (e.g. `tjs-lang`'s `createPredicateEvaluator()`), so
  * this library carries no such dependency. Must fail closed (return `false`) on
- * an unverifiable/unsafe source rather than throw, and can say that it did not
- * judge the value through its {@link PredicateScope}.
+ * an unverifiable/unsafe source rather than throw. Only `true` accepts.
+ *
+ * An evaluator that can't judge a value MUST also say so, by setting
+ * `scope.refused` ({@link PredicateScope}): a bare `false` reads as "the
+ * predicate ran and said no", which a `oneOf` takes as a branch that did not
+ * match.
  */
 export type PredicateEvaluator = (
   source: string,
@@ -251,13 +258,23 @@ export type PredicateEvaluator = (
  * union when the node is inside a branch.
  *
  * {@link filter} runs several validations (each branch trial has its own
- * stripped candidate), so each has its own scope.
+ * stripped candidate), so each has its own scope. It returns an `Error` when
+ * the branch it would strip against was not judged.
  */
 export interface PredicateScope {
   refused?: string
 }
 
 const NOT_JUDGED = 'Not judged by its $predicate: '
+
+/** @internal What a caught value says for itself. Anything can be thrown: `null`, or an object whose `message` throws. */
+export const thrownReason = (e: unknown): string => {
+  try {
+    return String((e as Error | null)?.message ?? e)
+  } catch {
+    return 'unprintable error'
+  }
+}
 
 let predicateEvaluator: PredicateEvaluator | null = null
 
@@ -792,7 +809,8 @@ const wantsFullScan = (opts: ValidateOptions | FilterOptions | ErrorHandler | un
   typeof opts !== 'object' || (opts?.strict ?? opts?.fullScan) !== false
 
 /**
- * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never throws.
+ * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
+ * throws on a well-formed schema.
  *
  * Checks every item, so it is O(size of the data). `{ strict: false }` samples
  * large arrays and dictionaries in O(1) instead; see {@link ValidateOptions}.
@@ -828,9 +846,10 @@ export function validateResolved(
   val: any,
   schema: any,
   opts?: ValidateOptions | ErrorHandler,
-  // only an evaluator reads it, so without one there is nothing to allocate
-  scope: PredicateScope | undefined = predicateEvaluator ? {} : undefined
+  sharedScope?: PredicateScope
 ): boolean {
+  // only an evaluator reads it, so without one there is nothing to allocate
+  const scope = sharedScope ?? (predicateEvaluator ? {} : undefined)
   const onError = typeof opts === 'function' ? opts : opts?.onError
   const fullScan = wantsFullScan(opts)
 
@@ -888,8 +907,13 @@ export function validateResolved(
 
     // enum applies to EVERY instance including null (like const above), so it
     // must run before the null early-out — null passes only if the enum lists
-    // it. undefined falls through to the type-based handling below.
-    if (Array.isArray(s.enum) && v !== undefined && !s.enum.includes(v)) {
+    // it. undefined falls through to the type-based handling below, unless
+    // there is no type to handle it: then the enum decides, as const does.
+    if (
+      Array.isArray(s.enum) &&
+      (v !== undefined || s.type === undefined) &&
+      !s.enum.includes(v)
+    ) {
       return err('Enum mismatch')
     }
 
@@ -939,15 +963,6 @@ export function validateResolved(
       if (!hasNonNull && s.type.includes('null')) return err('Expected null')
     }
     // else: no enforceable type (absent, or all-junk array) → accept
-
-    // $predicate: computational validation on the (type-valid) value. Runs only
-    // when an evaluator is registered — a naive validator ignores the keyword
-    // and everything above still applies (progressive enhancement).
-    if (s.$predicate && predicateEvaluator) {
-      const ok = predicateEvaluator(s.$predicate, v, scope)
-      if (scope?.refused !== undefined) return err(NOT_JUDGED + scope.refused)
-      if (!ok) return err('Predicate mismatch')
-    }
 
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) return err('Expected finite number')
@@ -1059,10 +1074,7 @@ export function validateResolved(
           if (idx === len - 1) break
         }
       }
-      return true
-    }
-
-    if (t === 'array' || (!t && Array.isArray(v) && arrayKeywordsPresent(s))) {
+    } else if (t === 'array' || (!t && Array.isArray(v) && arrayKeywordsPresent(s))) {
       // min/maxItems are NOT gated behind `items` — a bare
       // { type: 'array', minItems: 1 } must still refuse []
       const len = v.length
@@ -1070,7 +1082,6 @@ export function validateResolved(
         return err('Array too short')
       if (s.maxItems !== undefined && len > s.maxItems)
         return err('Array too long')
-      if (s.items === undefined) return true
 
       if (Array.isArray(s.items)) {
         for (let i = 0; i < s.items.length; i++) {
@@ -1081,19 +1092,30 @@ export function validateResolved(
           }
           path.pop()
         }
-        return true
+      } else if (s.items !== undefined) {
+        const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE)
+        for (let i = 0; i < len; i += step) {
+          const idx = step > 1 && i > len - 1 - step ? len - 1 : i
+          path.push(String(idx))
+          const ok = walk(v[idx], s.items)
+          path.pop()
+          if (!ok) return false
+          if (idx === len - 1) break
+        }
       }
+    }
 
-      const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE)
-      for (let i = 0; i < len; i += step) {
-        const idx = step > 1 && i > len - 1 - step ? len - 1 : i
-        path.push(String(idx))
-        const ok = walk(v[idx], s.items)
-        path.pop()
-        if (!ok) return false
-        if (idx === len - 1) break
-      }
-      return true
+    // $predicate: computational validation, LAST, on a value that already
+    // matches everything else this node says. An evaluator may rely on that
+    // shape (and on the caps: maxLength, maxItems), and a union branch that
+    // fails on structure is never put to it, so it can't refuse one. Runs only
+    // when an evaluator is registered: a naive validator ignores the keyword
+    // (progressive enhancement). Only `true` accepts: a truthy answer such as
+    // the Promise of an async evaluator has judged nothing.
+    if (s.$predicate && predicateEvaluator) {
+      const ok: unknown = predicateEvaluator(s.$predicate, v, scope)
+      if (scope?.refused !== undefined) return err(NOT_JUDGED + scope.refused)
+      if (ok !== true) return err('Predicate mismatch')
     }
 
     return true
@@ -1146,7 +1168,14 @@ export function filter(
 
   // Strip first, then validate the stripped result — filter's job is to
   // remove extras, so they must not trip additionalProperties: false
-  const filtered = filterData(data, schema, fullScan)
+  const trials: PredicateScope = {}
+  let filtered: any
+  try {
+    filtered = filterData(data, schema, fullScan, trials)
+  } catch (e) {
+    // a throwing getter in the data, or a schema nested past the stack
+    return new Error(`internal filter error: ${thrownReason(e)}`)
+  }
 
   if (!skipValidation) {
     let errorPath = ''
@@ -1164,7 +1193,12 @@ export function filter(
       valid = validateResolved(filtered, schema, { onError: captureError, strict: fullScan })
     } catch (e) {
       // filter's contract is data-or-Error — a malformed schema must not throw
-      return new Error(`internal validation error: ${(e as Error).message}`)
+      return new Error(`internal validation error: ${thrownReason(e)}`)
+    }
+    if (valid && trials.refused !== undefined) {
+      // valid as stripped, but it was stripped against a branch nothing judged
+      captureError('root', NOT_JUDGED + trials.refused)
+      valid = false
     }
     if (!valid) {
       return new Error(`${errorPath}: ${errorMsg}`)
@@ -1174,7 +1208,9 @@ export function filter(
   return filtered
 }
 
-function filterData(data: any, schema: any, fullScan: boolean): any {
+// `trials` learns that a union branch was chosen, here or further in, whose
+// $predicate the evaluator did not judge
+function filterData(data: any, schema: any, fullScan: boolean, trials: PredicateScope): any {
   if (data === null || data === undefined) {
     return data
   }
@@ -1202,9 +1238,9 @@ function filterData(data: any, schema: any, fullScan: boolean): any {
     // oneOf branch merged in. Running them in sequence let anyOf shed keys
     // only the oneOf branch declares.
     if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan)
+      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials)
     }
-    return filterAnyOf(data, anyOf, rest, fullScan)
+    return filterAnyOf(data, anyOf, rest, fullScan, trials)
   }
 
   const t = schema.type
@@ -1240,14 +1276,14 @@ function filterData(data: any, schema: any, fullScan: boolean): any {
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterData(data[key], schema.properties[key], fullScan))
+          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials))
         }
       }
     }
     if (apSchema) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key)) continue
-        setKey(result, key, filterData(data[key], apSchema, fullScan))
+        setKey(result, key, filterData(data[key], apSchema, fullScan, trials))
       }
     }
     return result
@@ -1259,11 +1295,11 @@ function filterData(data: any, schema: any, fullScan: boolean): any {
       if (Array.isArray(schema.items)) {
         // Tuple: filter each item with corresponding schema
         return data.slice(0, schema.items.length).map((item: any, i: number) =>
-          filterData(item, schema.items[i], fullScan)
+          filterData(item, schema.items[i], fullScan, trials)
         )
       } else {
         // Array: filter each item with the same schema
-        return data.map((item: any) => filterData(item, schema.items, fullScan))
+        return data.map((item: any) => filterData(item, schema.items, fullScan, trials))
       }
     }
     return data
@@ -1347,12 +1383,19 @@ function stripSchema(rest: any, branch: any): any {
   return out
 }
 
-const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean): boolean => {
+// Does `v` fit? One trial is one validation, so it has its own scope. When the
+// evaluator did not judge it the answer is "can't rule it out": true, with the
+// reason in `trial`. Moving on to the next branch would shed this one's keys
+// as if it had said no.
+const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: PredicateScope): boolean => {
   try {
-    return (
-      validateResolved(v, branch, { strict: fullScan }) &&
-      (rest === null || validateResolved(v, rest, { strict: fullScan }))
-    )
+    const scope: PredicateScope = {}
+    const ok =
+      validateResolved(v, branch, { strict: fullScan }, scope) &&
+      (rest === null || validateResolved(v, rest, { strict: fullScan }, scope))
+    if (scope.refused === undefined) return ok
+    trial.refused = scope.refused
+    return true
   } catch {
     return false // a malformed branch schema cannot match
   }
@@ -1360,10 +1403,13 @@ const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean): boolean =>
 
 // anyOf (at-least-one): strip against the first branch whose stripped
 // candidate validates — fitting the data to any one branch is correct.
-function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean): any {
+function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope): any {
   for (const sub of branches) {
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan)
-    if (fitsBoth(candidate, rest, sub, fullScan)) return candidate
+    const trial: PredicateScope = {}
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial)
+    if (!fitsBoth(candidate, rest, sub, fullScan, trial)) continue
+    if (trial.refused !== undefined) trials.refused = trial.refused
+    return candidate
   }
   return pruneForbidden(data, rest)
 }
@@ -1379,13 +1425,17 @@ function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean): 
 // branch 2. Anything ambiguous (0 or >1 fit) returns unstripped, bar the
 // keys a sibling forbids (pruneForbidden), so the outer validate surfaces a
 // loud Error rather than a lossy strip.
-function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean): any {
+function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope): any {
   const origMatches: any[] = []
+  const unstripped: PredicateScope = {}
   for (const sub of branches) {
-    if (fitsBoth(data, rest, sub, fullScan)) origMatches.push(sub)
+    if (fitsBoth(data, rest, sub, fullScan, unstripped)) origMatches.push(sub)
     if (origMatches.length > 1) break // >1 ⇒ not oneOf-valid; result is fixed
   }
-  if (origMatches.length === 1) return filterData(data, stripSchema(rest, origMatches[0]), fullScan)
+  // a refusal may be about an extra the strip would shed, so it settles nothing
+  // yet: ask again about the stripped candidates below
+  if (unstripped.refused !== undefined) origMatches.length = 0
+  if (origMatches.length === 1) return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials)
   // matches >1 branch: not oneOf-valid. The data already fits `rest`, so there
   // is nothing it forbids to prune.
   if (origMatches.length > 1) return data
@@ -1411,8 +1461,13 @@ function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean): 
   let bestScore = -1
   let tie = false
   for (const sub of branches) {
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan)
-    if (!fitsBoth(candidate, rest, sub, fullScan)) continue
+    const trial: PredicateScope = {}
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial)
+    if (!fitsBoth(candidate, rest, sub, fullScan, trial)) continue
+    if (trial.refused !== undefined) {
+      trials.refused = trial.refused
+      return candidate
+    }
     const score = size(candidate)
     if (score > bestScore) {
       best = candidate

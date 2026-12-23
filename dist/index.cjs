@@ -62,6 +62,7 @@ __export(exports_tosijs_schema, {
   s: () => s,
   setPredicateEvaluator: () => setPredicateEvaluator,
   setWarnings: () => setWarnings,
+  thrownReason: () => thrownReason,
   unenforcedKeywords: () => unenforcedKeywords,
   unwrap: () => unwrap,
   validate: () => validate,
@@ -85,6 +86,7 @@ var isFullDate = (v) => {
 };
 var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 var FORMAT_VALIDATORS = {
+  __proto__: null,
   email: (v) => {
     if (/\s/.test(v))
       return false;
@@ -210,6 +212,13 @@ var create = (s, optional = false) => ({
   step: (v) => create({ ...s, multipleOf: v }, optional)
 });
 var NOT_JUDGED = "Not judged by its $predicate: ";
+var thrownReason = (e) => {
+  try {
+    return String(e?.message ?? e);
+  } catch {
+    return "unprintable error";
+  }
+};
 var predicateEvaluator = null;
 function setPredicateEvaluator(fn) {
   const prev = predicateEvaluator;
@@ -479,7 +488,8 @@ function validate(val, builderOrSchema, opts) {
   }
   return validateResolved(val, schema, opts);
 }
-function validateResolved(val, schema, opts, scope = predicateEvaluator ? {} : undefined) {
+function validateResolved(val, schema, opts, sharedScope) {
+  const scope = sharedScope ?? (predicateEvaluator ? {} : undefined);
   const onError = typeof opts === "function" ? opts : opts?.onError;
   const fullScan = typeof opts === "object" ? opts?.strict ?? opts?.fullScan ?? false : false;
   const path = [];
@@ -525,7 +535,7 @@ function validateResolved(val, schema, opts, scope = predicateEvaluator ? {} : u
       if (v !== s.const)
         return err("Const mismatch");
     }
-    if (Array.isArray(s.enum) && v !== undefined && !s.enum.includes(v)) {
+    if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !s.enum.includes(v)) {
       return err("Enum mismatch");
     }
     if (v === null) {
@@ -561,13 +571,6 @@ function validateResolved(val, schema, opts, scope = predicateEvaluator ? {} : u
       }
       if (!hasNonNull && s.type.includes("null"))
         return err("Expected null");
-    }
-    if (s.$predicate && predicateEvaluator) {
-      const ok = predicateEvaluator(s.$predicate, v, scope);
-      if (scope?.refused !== undefined)
-        return err(NOT_JUDGED + scope.refused);
-      if (!ok)
-        return err("Predicate mismatch");
     }
     if (typeof v === "number") {
       if (!Number.isFinite(v))
@@ -663,16 +666,12 @@ function validateResolved(val, schema, opts, scope = predicateEvaluator ? {} : u
             break;
         }
       }
-      return true;
-    }
-    if (t === "array" || !t && Array.isArray(v) && arrayKeywordsPresent(s)) {
+    } else if (t === "array" || !t && Array.isArray(v) && arrayKeywordsPresent(s)) {
       const len = v.length;
       if (s.minItems !== undefined && len < s.minItems)
         return err("Array too short");
       if (s.maxItems !== undefined && len > s.maxItems)
         return err("Array too long");
-      if (s.items === undefined)
-        return true;
       if (Array.isArray(s.items)) {
         for (let i = 0;i < s.items.length; i++) {
           path.push(String(i));
@@ -682,20 +681,26 @@ function validateResolved(val, schema, opts, scope = predicateEvaluator ? {} : u
           }
           path.pop();
         }
-        return true;
+      } else if (s.items !== undefined) {
+        const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE);
+        for (let i = 0;i < len; i += step) {
+          const idx = step > 1 && i > len - 1 - step ? len - 1 : i;
+          path.push(String(idx));
+          const ok = walk(v[idx], s.items);
+          path.pop();
+          if (!ok)
+            return false;
+          if (idx === len - 1)
+            break;
+        }
       }
-      const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE);
-      for (let i = 0;i < len; i += step) {
-        const idx = step > 1 && i > len - 1 - step ? len - 1 : i;
-        path.push(String(idx));
-        const ok = walk(v[idx], s.items);
-        path.pop();
-        if (!ok)
-          return false;
-        if (idx === len - 1)
-          break;
-      }
-      return true;
+    }
+    if (s.$predicate && predicateEvaluator) {
+      const ok = predicateEvaluator(s.$predicate, v, scope);
+      if (scope?.refused !== undefined)
+        return err(NOT_JUDGED + scope.refused);
+      if (ok !== true)
+        return err("Predicate mismatch");
     }
     return true;
   };
@@ -711,7 +716,13 @@ function filter(data, builderOrSchema, opts) {
       onError("root", AMBIGUOUS_MESSAGE);
     return new Error(`root: ${AMBIGUOUS_MESSAGE}`);
   }
-  const filtered = filterData(data, schema, fullScan);
+  const trials = {};
+  let filtered;
+  try {
+    filtered = filterData(data, schema, fullScan, trials);
+  } catch (e) {
+    return new Error(`internal filter error: ${thrownReason(e)}`);
+  }
   if (!skipValidation) {
     let errorPath = "";
     let errorMsg = "";
@@ -727,7 +738,11 @@ function filter(data, builderOrSchema, opts) {
     try {
       valid = validateResolved(filtered, schema, { onError: captureError, fullScan });
     } catch (e) {
-      return new Error(`internal validation error: ${e.message}`);
+      return new Error(`internal validation error: ${thrownReason(e)}`);
+    }
+    if (valid && trials.refused !== undefined) {
+      captureError("root", NOT_JUDGED + trials.refused);
+      valid = false;
     }
     if (!valid) {
       return new Error(`${errorPath}: ${errorMsg}`);
@@ -735,7 +750,7 @@ function filter(data, builderOrSchema, opts) {
   }
   return filtered;
 }
-function filterData(data, schema, fullScan = false) {
+function filterData(data, schema, fullScan, trials) {
   if (data === null || data === undefined) {
     return data;
   }
@@ -747,9 +762,9 @@ function filterData(data, schema, fullScan = false) {
     const { anyOf, oneOf, ...siblings } = schema;
     const rest = Object.keys(siblings).length ? siblings : null;
     if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan);
+      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials);
     }
-    return filterAnyOf(data, anyOf, rest, fullScan);
+    return filterAnyOf(data, anyOf, rest, fullScan, trials);
   }
   const t = schema.type;
   const asObject = (t === "object" || !t && objectKeywordsPresent(schema)) && typeof data === "object" && !Array.isArray(data);
@@ -763,7 +778,7 @@ function filterData(data, schema, fullScan = false) {
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterData(data[key], schema.properties[key], fullScan));
+          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials));
         }
       }
     }
@@ -771,7 +786,7 @@ function filterData(data, schema, fullScan = false) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key))
           continue;
-        setKey(result, key, filterData(data[key], apSchema, fullScan));
+        setKey(result, key, filterData(data[key], apSchema, fullScan, trials));
       }
     }
     return result;
@@ -779,9 +794,9 @@ function filterData(data, schema, fullScan = false) {
   if (asArray) {
     if (schema.items) {
       if (Array.isArray(schema.items)) {
-        return data.slice(0, schema.items.length).map((item, i) => filterData(item, schema.items[i], fullScan));
+        return data.slice(0, schema.items.length).map((item, i) => filterData(item, schema.items[i], fullScan, trials));
       } else {
-        return data.map((item) => filterData(item, schema.items, fullScan));
+        return data.map((item) => filterData(item, schema.items, fullScan, trials));
       }
     }
     return data;
@@ -851,31 +866,43 @@ function stripSchema(rest, branch) {
     delete out.additionalProperties;
   return out;
 }
-var fitsBoth = (v, rest, branch, fullScan) => {
+var fitsBoth = (v, rest, branch, fullScan, trial) => {
   try {
-    return validateResolved(v, branch, { strict: fullScan }) && (rest === null || validateResolved(v, rest, { strict: fullScan }));
+    const scope = {};
+    const ok = validateResolved(v, branch, { strict: fullScan }, scope) && (rest === null || validateResolved(v, rest, { strict: fullScan }, scope));
+    if (scope.refused === undefined)
+      return ok;
+    trial.refused = scope.refused;
+    return true;
   } catch {
     return false;
   }
 };
-function filterAnyOf(data, branches, rest, fullScan) {
+function filterAnyOf(data, branches, rest, fullScan, trials) {
   for (const sub of branches) {
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan);
-    if (fitsBoth(candidate, rest, sub, fullScan))
-      return candidate;
+    const trial = {};
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
+    if (!fitsBoth(candidate, rest, sub, fullScan, trial))
+      continue;
+    if (trial.refused !== undefined)
+      trials.refused = trial.refused;
+    return candidate;
   }
   return pruneForbidden(data, rest);
 }
-function filterOneOf(data, branches, rest, fullScan) {
+function filterOneOf(data, branches, rest, fullScan, trials) {
   const origMatches = [];
+  const unstripped = {};
   for (const sub of branches) {
-    if (fitsBoth(data, rest, sub, fullScan))
+    if (fitsBoth(data, rest, sub, fullScan, unstripped))
       origMatches.push(sub);
     if (origMatches.length > 1)
       break;
   }
+  if (unstripped.refused !== undefined)
+    origMatches.length = 0;
   if (origMatches.length === 1)
-    return filterData(data, stripSchema(rest, origMatches[0]), fullScan);
+    return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials);
   if (origMatches.length > 1)
     return data;
   const size = (x) => {
@@ -891,9 +918,14 @@ function filterOneOf(data, branches, rest, fullScan) {
   let bestScore = -1;
   let tie = false;
   for (const sub of branches) {
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan);
-    if (!fitsBoth(candidate, rest, sub, fullScan))
+    const trial = {};
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
+    if (!fitsBoth(candidate, rest, sub, fullScan, trial))
       continue;
+    if (trial.refused !== undefined) {
+      trials.refused = trial.refused;
+      return candidate;
+    }
     const score = size(candidate);
     if (score > bestScore) {
       best = candidate;
@@ -1188,8 +1220,8 @@ var isNonPrimitive = (x) => x !== null && typeof x === "object";
 var KEYWORD_SHAPES = [
   [
     "type",
-    (v) => typeof v === "string" || Array.isArray(v) && v.every((x) => typeof x === "string"),
-    "a string or array of strings"
+    (v) => typeof v === "string" || Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string"),
+    "a string or a non-empty array of strings; an empty one accepts everything"
   ],
   ["anyOf", Array.isArray, "an array"],
   ["oneOf", Array.isArray, "an array"],
@@ -1212,13 +1244,21 @@ var KEYWORD_SHAPES = [
   ],
   ["pattern", (v) => typeof v === "string", "a string"],
   ["format", (v) => typeof v === "string", "a string"],
-  ["$predicate", (v) => typeof v === "string", "a string"],
+  [
+    "$predicate",
+    (v) => typeof v === "string" && v.trim() !== "",
+    "a non-empty string; an empty one is never run"
+  ],
+  [
+    "multipleOf",
+    (v) => typeof v === "number" && Number.isFinite(v) && v > 0.0000000002,
+    "a finite number above 2e-10; anything else refuses nothing"
+  ],
   ...[
     "minimum",
     "maximum",
     "exclusiveMinimum",
     "exclusiveMaximum",
-    "multipleOf",
     "minLength",
     "maxLength",
     "minItems",
@@ -1227,8 +1267,8 @@ var KEYWORD_SHAPES = [
     "maxProperties"
   ].map((key) => [
     key,
-    (v) => typeof v === "number",
-    "a number"
+    Number.isFinite,
+    "a finite number"
   ])
 ];
 var CONSTRAINT_DOMAINS = [
@@ -1252,7 +1292,6 @@ var CONSTRAINT_DOMAINS = [
 ];
 var TYPE_DEPENDENT_KEYWORDS = [
   ...CONSTRAINT_DOMAINS.map(([key]) => key),
-  "enum",
   "$predicate"
 ];
 var unenforced = (s, at = "root") => {
@@ -1267,12 +1306,17 @@ var unenforced = (s, at = "root") => {
       found.push(`${at}.${key}`);
     }
   }
+  for (const key of Object.keys(s)) {
+    if (s[key] === undefined && ENFORCED_KEYWORDS.has(key)) {
+      found.push(`${at}.${key} (is undefined, so it enforces nothing)`);
+    }
+  }
   for (const [key, wellFormed, expected] of KEYWORD_SHAPES) {
     if (s[key] !== undefined && !wellFormed(s[key])) {
       found.push(`${at}.${key} (must be ${expected})`);
     }
   }
-  if (s.type === undefined && s.const === undefined && s.anyOf === undefined && s.oneOf === undefined) {
+  if (s.type === undefined && s.const === undefined && s.enum === undefined && s.anyOf === undefined && s.oneOf === undefined) {
     const dark = TYPE_DEPENDENT_KEYWORDS.filter((key) => s[key] !== undefined);
     if (dark.length > 0) {
       found.push(`${at} (constraints without a type — null/undefined and mismatched ` + `primitives bypass ${dark.join("/")}; add an explicit type)`);
@@ -1324,7 +1368,7 @@ var judge = (value, schema, strict) => {
       onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`)
     }) || reasons.join("; ");
   } catch (e) {
-    return `internal validation error: ${e.message}`;
+    return `internal validation error: ${thrownReason(e)}`;
   }
 };
 var contractValidator = (value, schema) => {
@@ -1340,7 +1384,7 @@ var contractValidator = (value, schema) => {
     const verdict = judge(value, plain, true);
     return verdict === true ? true : new Error(verdict);
   } catch (e) {
-    return new Error(`internal validation error: ${e.message}`);
+    return new Error(`internal validation error: ${thrownReason(e)}`);
   }
 };
 var agentContract = (schemas, options) => {
@@ -1484,7 +1528,7 @@ function checkExamples(schemaOrBuilder) {
           }, scope);
         } catch (e) {
           ok = false;
-          reasons.push(`internal validation error: ${e.message}`);
+          reasons.push(`internal validation error: ${thrownReason(e)}`);
         }
         if (!ok) {
           findings.push({

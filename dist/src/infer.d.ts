@@ -6,7 +6,7 @@
  * shared `./formats` (the format predicates it shares with the validator, so a
  * sniffed format can never reject its own sample). It never imports the
  * builder/validator/contract, so `import { inferSchema } from 'tosijs-schema'`
- * (or the `tosijs-schema/infer` subpath) stays ~1.3kB.
+ * (or the `tosijs-schema/infer` subpath) stays ~1.6kB.
  */
 import type { JSONSchema } from './schema.js';
 export interface InferOptions {

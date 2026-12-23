@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test'
-import { s, validate, setPredicateEvaluator, ENFORCED_KEYWORDS } from './schema'
+import { s, validate, filter, setPredicateEvaluator, ENFORCED_KEYWORDS } from './schema'
 import {
   agentContract,
   checkExamples,
@@ -462,12 +462,13 @@ describe('agentContract — the blessed seam adapter', () => {
         },
       })
     ).toThrow('add an explicit type')
-    // same class: typeless string/numeric constraints, enum, $predicate
+    // same class: typeless string/numeric constraints, $predicate
     expect(() => agentContract({ 'app.a': { minLength: 5 } })).toThrow('add an explicit type')
-    expect(() => agentContract({ 'app.b': { enum: ['a'] } })).toThrow('add an explicit type')
     expect(() => agentContract({ 'app.c': { $predicate: '(n) => n > 0' } })).toThrow('add an explicit type')
-    // const and anyOf constrain before the null early-out — they stay legal
+    // const, enum and anyOf constrain before the null early-out — they stay legal
     expect(() => agentContract({ 'app.d': { const: 5 } })).not.toThrow()
+    expect(() => agentContract({ 'app.b': { enum: ['a'] } })).not.toThrow()
+    expect(() => agentContract({ 'app.b': { enum: ['a'], minLength: 1 } })).not.toThrow()
     expect(() =>
       agentContract({ 'app.e': { anyOf: [{ type: 'string' }] } })
     ).not.toThrow()
@@ -483,7 +484,7 @@ describe('agentContract — the blessed seam adapter', () => {
     ).toThrow('array of strings')
     expect(() =>
       agentContract({ 'app.x': { type: 'number', minimum: 'low' } as any })
-    ).toThrow('must be a number')
+    ).toThrow('must be a finite number')
     expect(() =>
       agentContract({ 'app.x': { type: 'object', properties: [] } as any })
     ).toThrow('properties')
@@ -1107,7 +1108,80 @@ describe('checkExamples traversal + predicate reachability (v1.13.0)', () => {
   })
 })
 
+describe('a gate refuses a keyword whose value switches it off', () => {
+  // per enforced keyword: values that would refuse nothing, or why none exists
+  const none = (why: string) => why
+  const off: Record<string, unknown[] | string> = {
+    type: [[]],
+    $predicate: ['', '  '],
+    multipleOf: [0, -0, 1e-11, 2e-10, -2, NaN, Infinity],
+    minimum: [NaN, -Infinity],
+    maximum: [NaN, Infinity],
+    exclusiveMinimum: [NaN, -Infinity],
+    exclusiveMaximum: [NaN, Infinity],
+    minLength: [NaN],
+    maxLength: [NaN, Infinity],
+    minItems: [NaN],
+    maxItems: [NaN, Infinity],
+    minProperties: [NaN],
+    maxProperties: [NaN, Infinity],
+    format: ['', 'hostname', '__proto__', 'hasOwnProperty'],
+    items: [null],
+    additionalProperties: [null],
+    const: none('every defined value pins'),
+    enum: none('an empty enum refuses everything'),
+    anyOf: none('an empty anyOf refuses everything'),
+    oneOf: none('an empty oneOf refuses everything'),
+    required: none('an empty list plainly requires nothing'),
+    properties: none('an empty map plainly declares nothing'),
+    pattern: none('an empty pattern matches everything by its own grammar'),
+    'x-tjs-undefined': none('a marker beside type: null, not a constraint'),
+  }
+  const typeFor = (key: string) => CONSTRAINT_DOMAINS.find(([k]) => k === key)?.[1][0] ?? 'number'
+
+  test('every enforced keyword is accounted for', () => {
+    expect(Object.keys(off).sort()).toEqual([...ENFORCED_KEYWORDS].sort())
+  })
+
+  test('agentContract, contractValidator and unenforcedKeywords all refuse them', () => {
+    for (const [key, values] of Object.entries(off)) {
+      // present but undefined: validate reads it as absent
+      for (const value of [undefined, ...(Array.isArray(values) ? values : [])]) {
+        const schema: any = { type: typeFor(key), ...(key === 'items' ? { maxItems: 1 } : {}), [key]: value }
+        const where = `root.${key}`
+        expect([key, value, unenforcedKeywords(schema).some((f) => f.startsWith(where))]).toEqual([key, value, true])
+        expect(() => agentContract({ app: schema })).toThrow(where)
+        expect((contractValidator(1, schema) as Error).message).toContain(where)
+      }
+    }
+  })
+
+  test('ordinary values still construct', () => {
+    for (const schema of [
+      { type: 'number', multipleOf: 0.01 },
+      { type: 'number', minimum: 0, maximum: 0 },
+      { type: ['string'], minLength: 0 },
+      s.object({ a: s.number.step(0.5).min(-1), b: s.enum(['x']).optional }),
+    ]) expect(unenforcedKeywords(schema)).toEqual([])
+  })
+})
+
 describe('contractValidator — the per-value twin (board #4318)', () => {
+  test('a typeless enum is judged on its own, at the root and below it', () => {
+    const mode = { enum: ['a', 'b'] }
+    const holder = { type: 'object', properties: { mode }, required: ['mode'] }
+    for (const ok of ['a', 'b']) {
+      expect(contractValidator(ok, mode)).toBe(true)
+      expect(contractValidator({ mode: ok }, holder)).toBe(true)
+    }
+    for (const bad of ['c', null, undefined, 1]) {
+      expect((contractValidator(bad, mode) as Error).message).toBe('root: Enum mismatch')
+      expect((contractValidator({ mode: bad }, holder) as Error).message).toBe('mode: Enum mismatch')
+      expect(validate(bad, mode)).toBe(false)
+    }
+    expect(contractValidator(undefined, { enum: ['a', undefined] })).toBe(true)
+  })
+
   const message = (value: unknown, schema: any) => {
     const verdict = contractValidator(value, schema)
     return verdict instanceof Error ? verdict.message : verdict
@@ -1170,6 +1244,16 @@ describe('contractValidator — the per-value twin (board #4318)', () => {
     const prev = setPredicateEvaluator(() => { throw new Error('exploded') })
     try {
       expect(message(1, { type: 'number', $predicate: 'x' })).toBe('internal validation error: exploded')
+      // anything can be thrown, and none of it may escape a gate
+      const thrown = [null, undefined, Symbol('s'), 'text', { message: Symbol('m') }, { get message() { throw null } }]
+      const schema: any = { type: 'number', $predicate: 'x', examples: [1], $counterexamples: [2] }
+      for (const value of thrown) {
+        setPredicateEvaluator(() => { throw value })
+        expect(message(1, schema)).toContain('internal validation error')
+        expect(agentContract({ app: schema }).check('app', 1, { root: 'app', proposed: 1 })).toBeInstanceOf(Error)
+        expect(checkExamples(schema)).toHaveLength(1)
+        expect(filter(1, schema)).toBeInstanceOf(Error)
+      }
     } finally {
       setPredicateEvaluator(prev)
     }

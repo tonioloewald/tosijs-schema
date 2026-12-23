@@ -11,6 +11,7 @@ import {
   isBuilder,
   enforcedSubschemas,
   getPredicateEvaluator,
+  thrownReason,
   ENFORCED_FORMATS,
   ENFORCED_KEYWORDS,
   type JSONSchema,
@@ -225,14 +226,20 @@ const ANNOTATION_KEYWORDS: ReadonlySet<string> = new Set([
 
 const isNonPrimitive = (x: any) => x !== null && typeof x === 'object'
 
-/** keyword → the value shape validate's walk dereferences without checking (exported for drift tests) */
+/**
+ * keyword → the values that make it mean something, and what those are.
+ * Anything else either makes validate's walk throw (`required: 5`) or switches
+ * the keyword OFF without a word (`type: []`, `multipleOf: 0`, a NaN bound),
+ * and a gate must not advertise a keyword that refuses nothing.
+ * (exported for drift tests)
+ */
 export const KEYWORD_SHAPES: [string, (v: any) => boolean, string][] = [
   [
     'type',
     (v) =>
       typeof v === 'string' ||
-      (Array.isArray(v) && v.every((x) => typeof x === 'string')),
-    'a string or array of strings',
+      (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string')),
+    'a string or a non-empty array of strings; an empty one accepts everything',
   ],
   ['anyOf', Array.isArray, 'an array'],
   ['oneOf', Array.isArray, 'an array'],
@@ -255,14 +262,24 @@ export const KEYWORD_SHAPES: [string, (v: any) => boolean, string][] = [
   ],
   ['pattern', (v) => typeof v === 'string', 'a string'],
   ['format', (v) => typeof v === 'string', 'a string'],
-  ['$predicate', (v) => typeof v === 'string', 'a string'],
+  [
+    '$predicate',
+    (v) => typeof v === 'string' && v.trim() !== '',
+    'a non-empty string; an empty one is never run',
+  ],
+  // the walk forgives a remainder within 1e-10 of a multiple, so a step of
+  // 2e-10 or less forgives every remainder
+  [
+    'multipleOf',
+    (v) => typeof v === 'number' && Number.isFinite(v) && v > 2e-10,
+    'a finite number above 2e-10; anything else refuses nothing',
+  ],
   ...(
     [
       'minimum',
       'maximum',
       'exclusiveMinimum',
       'exclusiveMaximum',
-      'multipleOf',
       'minLength',
       'maxLength',
       'minItems',
@@ -273,8 +290,8 @@ export const KEYWORD_SHAPES: [string, (v: any) => boolean, string][] = [
   ).map(
     (key): [string, (v: any) => boolean, string] => [
       key,
-      (v) => typeof v === 'number',
-      'a number',
+      Number.isFinite,
+      'a finite number',
     ]
   ),
 ]
@@ -303,7 +320,6 @@ export const CONSTRAINT_DOMAINS: [string, string[]][] = [
 /** constraint keywords that silently stop applying when `type` is absent (null/mismatched primitives bypass them) */
 const TYPE_DEPENDENT_KEYWORDS = [
   ...CONSTRAINT_DOMAINS.map(([key]) => key),
-  'enum',
   '$predicate',
 ]
 
@@ -324,8 +340,12 @@ const unenforced = (s: any, at = 'root'): string[] => {
       found.push(`${at}.${key}`)
     }
   }
-  // malformed keyword value shapes make the walk THROW — refuse them here so
-  // check() can honor its true|Error contract
+  // validate reads a keyword that is present but undefined as absent
+  for (const key of Object.keys(s)) {
+    if (s[key] === undefined && ENFORCED_KEYWORDS.has(key)) {
+      found.push(`${at}.${key} (is undefined, so it enforces nothing)`)
+    }
+  }
   for (const [key, wellFormed, expected] of KEYWORD_SHAPES) {
     if (s[key] !== undefined && !wellFormed(s[key])) {
       found.push(`${at}.${key} (must be ${expected})`)
@@ -334,10 +354,11 @@ const unenforced = (s: any, at = 'root'): string[] => {
   // typeless constraints: per JSON Schema, applicators/constraints only apply
   // when the value matches their type — so null/undefined and mismatched
   // primitives BYPASS them entirely. A gate node must pin the type (or be
-  // const/anyOf/oneOf, which constrain before the null early-out).
+  // const/enum/anyOf/oneOf, which constrain before the null early-out).
   if (
     s.type === undefined &&
     s.const === undefined &&
+    s.enum === undefined &&
     s.anyOf === undefined &&
     s.oneOf === undefined
   ) {
@@ -438,7 +459,7 @@ const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): t
       }) || reasons.join('; ')
     )
   } catch (e) {
-    return `internal validation error: ${(e as Error).message}`
+    return `internal validation error: ${thrownReason(e)}`
   }
 }
 
@@ -450,10 +471,12 @@ const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): t
  * `validate` is the wrong function to hand such a plug: it answers a bare
  * boolean, and ignores keywords it does not enforce. This never throws, always
  * checks every item, and refuses what
- * `agentContract` refuses at construction. There is no construction step
- * here, so those come back as an `Error` for EVERY value: a schema with
- * anything in {@link unenforcedKeywords}, and one carrying `$predicate` while
- * no evaluator is registered.
+ * `agentContract` refuses. There is no construction step here, so a schema with
+ * anything in {@link unenforcedKeywords} gets an `Error` for EVERY value, and
+ * so does one carrying `$predicate` while no evaluator is registered.
+ *
+ * It walks the schema on each call to find those. For a fixed schema judged at
+ * a high rate, `agentContract` does that once, at construction.
  */
 export const contractValidator = (value: unknown, schema: SchemaLike): true | Error => {
   try {
@@ -469,7 +492,7 @@ export const contractValidator = (value: unknown, schema: SchemaLike): true | Er
     return verdict === true ? true : new Error(verdict)
   } catch (e) {
     // a schema the walks themselves can't survive (cyclic, a throwing getter)
-    return new Error(`internal validation error: ${(e as Error).message}`)
+    return new Error(`internal validation error: ${thrownReason(e)}`)
   }
 }
 
@@ -792,7 +815,7 @@ export function checkExamples(schemaOrBuilder: SchemaLike): ExampleFinding[] {
           )
         } catch (e) {
           ok = false
-          reasons.push(`internal validation error: ${(e as Error).message}`)
+          reasons.push(`internal validation error: ${thrownReason(e)}`)
         }
         if (!ok) {
           findings.push({

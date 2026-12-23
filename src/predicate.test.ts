@@ -196,25 +196,138 @@ describe('one validation, as its evaluator sees it (PredicateScope, #5796, #5797
     expect(scopes.length).toBe(1) // the 'yes' branch was not asked
   })
 
-  test('each of filter\'s branch trials is its own validation', () => {
-    // a refusal that depends on the value: only the unstripped candidate has it
-    const seen = new Set<unknown>()
+  test('filter: a branch nothing judged is an Error, never a quiet move to the next branch', () => {
+    // two evaluators that can't judge: one refuses everything, one only `odd`
+    const all: PredicateEvaluator = (_source, _value, scope) => {
+      scope!.refused = 'refused'
+      return false
+    }
+    const byValue: PredicateEvaluator = (_source, value, scope) => {
+      if ((value as any).odd !== undefined) scope!.refused = 'refused'
+      return true
+    }
+    const A = { type: 'object', $predicate: 'p', properties: { odd: {}, a: {} }, required: ['odd'], additionalProperties: false }
+    const B = { type: 'object', properties: { a: { type: 'number' } }, required: ['a'], additionalProperties: false }
+    for (const evaluator of [all, byValue]) {
+      setPredicateEvaluator(evaluator)
+      for (const key of ['anyOf', 'oneOf']) {
+        for (const branches of [[A, B], [B, A]]) {
+          for (const data of [{ odd: 'x', a: 1 }, { odd: 'x', a: 1, junk: 1 }]) {
+            const nested = { type: 'object', properties: { u: { [key]: branches } } } as JSONSchema
+            const direct = filter(data, { [key]: branches } as JSONSchema)
+            // [B, A] under anyOf: B is judged, and fits, before A is asked
+            if (key === 'anyOf' && branches[0] === B) {
+              expect(direct).toEqual({ a: 1 })
+              continue
+            }
+            expect(direct).toBeInstanceOf(Error)
+            expect(direct.message).toBe('root: Not judged by its $predicate: refused')
+            expect(filter({ u: data }, nested)).toBeInstanceOf(Error)
+          }
+        }
+      }
+    }
+  })
+
+  test('filter: a refusal about an extra it sheds is settled by the stripped data', () => {
+    // each trial has its own scope, or the first refusal would stick
     setPredicateEvaluator((_source, value, scope) => {
-      seen.add(scope)
-      if (scope && (value as any).odd === 'host object') scope.refused = 'not plain data'
+      if ((value as any).junk !== undefined) scope!.refused = 'junk is not plain data'
       return true
     })
-    const schema: JSONSchema = {
-      anyOf: [
-        { type: 'object', $predicate: 'p', properties: { odd: {}, a: {} }, required: ['odd'], additionalProperties: false },
-        { type: 'object', properties: { a: { type: 'number' } }, required: ['a'], additionalProperties: false },
-      ],
+    const A: JSONSchema = { type: 'object', $predicate: 'p', properties: { a: { type: 'number' } }, required: ['a'] }
+    for (const key of ['anyOf', 'oneOf']) {
+      expect(filter({ a: 1, junk: 1 }, { [key]: [A, { type: 'string' }] })).toEqual({ a: 1 })
     }
-    // the first branch can't be judged with `odd` in place; stripped to the
-    // second, the result is judged in full and is valid
-    expect(filter({ odd: 'host object', a: 1 }, schema)).toEqual({ a: 1 })
-    expect(seen.size).toBe(2) // the first trial, and the final validation
-    expect(validate({ odd: 'host object', a: 1 }, schema)).toBe(false)
+    // once `junk` is gone A answers no, which leaves exactly one oneOf branch
+    setPredicateEvaluator((_source, value, scope) => {
+      if ((value as any).junk !== undefined) scope!.refused = 'junk is not plain data'
+      return false
+    })
+    const B: JSONSchema = { type: 'object', properties: { a: { type: 'number' }, b: {} }, required: ['a'] }
+    expect(filter({ a: 1, junk: 1 }, { oneOf: [A, B] })).toEqual({ a: 1 })
+  })
+
+  test('filter: oneOf does not prefer a roomier branch over one nothing judged', () => {
+    setPredicateEvaluator(bySource)
+    const A = { type: 'object', $predicate: 'unjudged', properties: { odd: {} }, required: ['odd'], additionalProperties: false }
+    const B = { type: 'object', properties: { a: {}, b: {} }, required: ['a', 'b'], additionalProperties: false }
+    // stripped to B the result is valid, and `odd` would be gone unsaid
+    for (const oneOf of [[A, B], [B, A]]) {
+      expect(filter({ odd: 1, a: 1, b: 1 }, { oneOf } as JSONSchema)).toBeInstanceOf(Error)
+    }
+  })
+
+  test('filter: a branch valid only because an earlier one accepts the refused strip is still an Error', () => {
+    setPredicateEvaluator((_source, _value, scope) => {
+      scope!.refused = 'refused'
+      return false
+    })
+    const X = { type: 'object', properties: { a: { type: 'number' }, b: { type: 'string' } } }
+    const A = { type: 'object', $predicate: 'p', properties: { a: {}, odd: {} } }
+    // stripped to A, `b` is gone and X accepts: `b` must not vanish unsaid
+    const result = filter({ a: 1, b: 5, odd: 1 }, { anyOf: [X, A] } as JSONSchema)
+    expect(result).toBeInstanceOf(Error)
+    expect(result.message).toBe('root: Not judged by its $predicate: refused')
+  })
+
+  test('only `true` accepts', () => {
+    for (const answer of [1, 'yes', {}, [], Promise.resolve(false), undefined, null, false]) {
+      setPredicateEvaluator((() => answer) as any)
+      expect(validate(1, node('p'))).toBe(false)
+    }
+    setPredicateEvaluator((async () => true) as any)
+    expect(validate(1, node('p'))).toBe(false)
+    setPredicateEvaluator(() => true)
+    expect(validate(1, node('p'))).toBe(true)
+  })
+
+  test('a predicate is asked last, about a value the rest of its node accepts', () => {
+    const asked: unknown[] = []
+    setPredicateEvaluator((_source, value) => (asked.push(value), true))
+    const $predicate = 'p'
+    const refusedByStructure: [unknown, JSONSchema][] = [
+      ['x'.repeat(20), { type: 'string', maxLength: 10, $predicate }],
+      ['x', { type: 'string', pattern: '^y', $predicate }],
+      ['x', { type: 'string', format: 'email', $predicate }],
+      [5, { type: 'number', maximum: 1, $predicate }],
+      [NaN, { type: 'number', $predicate }],
+      [[1, 2, 3], { type: 'array', maxItems: 2, $predicate }],
+      [['x'], { type: 'array', items: { type: 'number' }, $predicate }],
+      [['x'], { type: 'array', items: [{ type: 'number' }], $predicate } as any],
+      [{}, { type: 'object', required: ['a'], $predicate }],
+      [{ a: 1 }, { type: 'object', additionalProperties: false, $predicate }],
+      [{ a: 1 }, { type: 'object', maxProperties: 0, $predicate }],
+      [{ a: 'x' }, { type: 'object', properties: { a: { type: 'number' } }, $predicate }],
+      [{ a: 'x' }, { type: 'object', additionalProperties: { type: 'number' }, $predicate }],
+    ]
+    for (const [value, schema] of refusedByStructure) expect([schema, validate(value, schema)]).toEqual([schema, false])
+    expect(asked).toEqual([])
+    // and it IS asked once each arm accepts, whichever way the arm finishes
+    const accepted: [unknown, JSONSchema][] = [
+      ['x', { type: 'string', $predicate }],
+      [1, { type: 'number', $predicate }],
+      [[], { type: 'array', $predicate }],
+      [[1], { type: 'array', items: { type: 'number' }, $predicate }],
+      [[1], { type: 'array', items: [{ type: 'number' }], $predicate } as any],
+      [{ a: 1 }, { type: 'object', properties: { a: { type: 'number' } }, $predicate }],
+      [{ a: 1 }, { type: 'object', additionalProperties: true, $predicate }],
+      [true, { $predicate }],
+    ]
+    for (const [value, schema] of accepted) expect(validate(value, schema)).toBe(true)
+    expect(asked).toEqual(accepted.map(([value]) => value))
+  })
+
+  test('so a refusal cannot fail a union on a branch that structure rules out', () => {
+    setPredicateEvaluator(bySource)
+    const A: JSONSchema = { type: 'object', properties: { k: { const: 'a' } }, required: ['k'], $predicate: 'unjudged' }
+    const B: JSONSchema = { type: 'object', properties: { k: { const: 'b' } }, required: ['k'] }
+    for (const key of ['anyOf', 'oneOf']) {
+      expect(validate({ k: 'b' }, { [key]: [A, B] })).toBe(true)
+      expect(validate({ k: 'b' }, { [key]: [B, A] })).toBe(true)
+      expect(validate({ k: 'a' }, { [key]: [A, B] })).toBe(false)
+      expect(filter({ k: 'b', junk: 1 }, { [key]: [A, B] })).toEqual({ k: 'b' })
+    }
   })
 
   test('checkExamples: an entry nothing judged proves nothing, so it is unverifiable', () => {
@@ -232,6 +345,7 @@ describe('one validation, as its evaluator sees it (PredicateScope, #5796, #5797
     ).toEqual([
       { schemaPath: 'root', kind: 'example', index: 0, problem: 'rejected', reasons: ['root: Expected number'] },
     ])
+    expect(checkExamples({ type: 'string', maxLength: 2, $predicate: 'unjudged', $counterexamples: ['long'] })).toEqual([])
     // a predicate that ran and said no still counts as a refusal
     expect(checkExamples({ $predicate: 'no', $counterexamples: [2] })).toEqual([])
   })
