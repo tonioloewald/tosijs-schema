@@ -47,6 +47,16 @@ practices: file, don't fix — never edit the other repo from here).
   validation, and `scope.refused`. Shipped in 1.15.0. It takes effect once
   tjs-lang's `createPredicateEvaluator` sets it.
 
+- tosijs board [#5831](https://virta.tosijs.net/?5831) — teach
+  `setContractValidator(contractValidator)`, with 1.15.0 as the minimum.
+  Answers tosijs's ask, #4318. Filed 2026-12-23.
+- tjs-lang board [#5832](https://virta.tosijs.net/?5832) — its `$predicate`
+  format page implies a predicate can see `null` when `type` admits it.
+  tosijs-schema never asks. Filed 2026-12-23.
+- tosijs-coding-practices board [#5828](https://virta.tosijs.net/?5828) — two
+  practice docs give the old sampling rule; and release-doctor could flag
+  source files git treats as binary. Filed 2026-12-23.
+
 ## Third-party upstream
 
 - **Bun: `bun build --outfile` ignores the output path when a sourcemap is
