@@ -233,7 +233,21 @@ export interface JSONSchema {
  * this library carries no such dependency. Must fail closed (return `false`) on
  * an unverifiable/unsafe source rather than throw.
  */
-export type PredicateEvaluator = (source: string, value: unknown) => boolean
+export type PredicateEvaluator = (
+  source: string,
+  value: unknown,
+  scope?: PredicateScope
+) => boolean
+
+/**
+ * One object per top-level validation, handed to every evaluator call that validation makes, its
+ * union branches included. An evaluator may keep in it (or keyed by it) whatever it prepared, and
+ * sets `refused` to a reason when it did not judge the value: that is an answer about the whole
+ * validation, which is then false, and not about one branch of a union.
+ */
+export interface PredicateScope {
+  refused?: string
+}
 
 let predicateEvaluator: PredicateEvaluator | null = null
 
@@ -784,7 +798,8 @@ export function validate(
 export function validateResolved(
   val: any,
   schema: any,
-  opts?: ValidateOptions | ErrorHandler
+  opts?: ValidateOptions | ErrorHandler,
+  scope: PredicateScope = {}
 ): boolean {
   const onError = typeof opts === 'function' ? opts : opts?.onError
   const fullScan = typeof opts === 'object' ? (opts?.strict ?? opts?.fullScan ?? false) : false
@@ -795,6 +810,8 @@ export function validateResolved(
     if (onError) onError(path.join('.') || 'root', msg)
     return false
   }
+  const refused = () => scope.refused !== undefined
+  const notJudged = () => err(`Not judged by its $predicate: ${scope.refused}`)
 
   const walk = (v: any, s: any): boolean => {
     // boolean schemas (standard JSON Schema): true accepts everything,
@@ -807,10 +824,11 @@ export function validateResolved(
       for (const sub of s.anyOf) {
         // branch trials keep strictness but stay silent — only the union as a
         // whole fails, so a passing branch never leaks sibling-branch errors
-        if (validateResolved(v, sub, { strict: fullScan })) {
+        if (validateResolved(v, sub, { strict: fullScan }, scope)) {
           matched = true
           break
         }
+        if (refused()) return notJudged()
       }
       if (!matched) return err('Union mismatch')
       // anyOf is a constraint, not the whole schema — sibling keywords
@@ -825,10 +843,11 @@ export function validateResolved(
       warnExpensive()
       let matches = 0
       for (const sub of s.oneOf) {
-        if (validateResolved(v, sub, { strict: fullScan })) {
+        if (validateResolved(v, sub, { strict: fullScan }, scope)) {
           matches++
           if (matches > 1) break // already too many
         }
+        if (refused()) return notJudged()
       }
       if (matches !== 1) return err(`oneOf: matched ${matches} branches, need exactly 1`)
       // like anyOf, a constraint not the whole schema — siblings still apply
@@ -897,7 +916,9 @@ export function validateResolved(
     // when an evaluator is registered — a naive validator ignores the keyword
     // and everything above still applies (progressive enhancement).
     if (s.$predicate && predicateEvaluator) {
-      if (!predicateEvaluator(s.$predicate, v)) return err('Predicate mismatch')
+      const ok = predicateEvaluator(s.$predicate, v, scope)
+      if (refused()) return notJudged()
+      if (!ok) return err('Predicate mismatch')
     }
 
     if (typeof v === 'number') {

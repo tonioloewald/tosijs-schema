@@ -3,9 +3,13 @@ import {
   validate,
   setPredicateEvaluator,
   getPredicateEvaluator,
+  filter,
+  s,
   type PredicateEvaluator,
+  type PredicateScope,
   type JSONSchema,
 } from './schema'
+import { agentContract } from './contract'
 
 /**
  * The `$predicate` keyword: progressive enhancement. A naive validator (no
@@ -94,5 +98,101 @@ describe('$predicate keyword', () => {
     expect(getPredicateEvaluator()).toBe(testEvaluator)
     setPredicateEvaluator(null)
     expect(getPredicateEvaluator()).toBe(null)
+  })
+})
+
+describe('one validation, as its evaluator sees it (PredicateScope, #5796, #5797)', () => {
+  /** Answers by the source: 'yes', 'no', or 'unjudged' with a reason. Keeps the scopes it is given. */
+  const scopes: (PredicateScope | undefined)[] = []
+  const bySource: PredicateEvaluator = (source, _value, scope) => {
+    scopes.push(scope)
+    if (source === 'unjudged' && scope) scope.refused = 'no engine for it'
+    return source === 'yes'
+  }
+  const node = ($predicate: string): JSONSchema => ({ $predicate })
+  const reasons = (value: unknown, schema: JSONSchema) => {
+    const errors: string[] = []
+    const valid = validate(value, schema, (path, message) => errors.push(`${path}: ${message}`))
+    return { valid, errors }
+  }
+
+  test('every call of one validate() is given the same object, and the next validate() another', () => {
+    setPredicateEvaluator(bySource)
+    scopes.length = 0
+    const schema: JSONSchema = {
+      type: 'object',
+      $predicate: 'yes',
+      properties: {
+        list: { type: 'array', items: node('yes') },
+        either: { anyOf: [node('no'), node('yes')] },
+        one: { oneOf: [node('no'), node('yes')] },
+      },
+    }
+    const value = { list: [1, 2], either: 1, one: 1 }
+    expect(validate(value, schema)).toBe(true)
+    expect(scopes.length).toBe(7)
+    expect(typeof scopes[0]).toBe('object')
+    expect(new Set(scopes).size).toBe(1)
+    validate(value, schema)
+    expect(new Set(scopes).size).toBe(2)
+    // a builder's own validate is a validation too
+    scopes.length = 0
+    const built = s.object({ n: s.number })
+    ;(built.schema as JSONSchema).$predicate = 'yes'
+    expect(built.validate({ n: 1 })).toBe(true)
+    expect(scopes.length).toBe(1)
+    expect(typeof scopes[0]).toBe('object')
+  })
+
+  test('a value that was not judged makes the validation false, with the path and the reason', () => {
+    setPredicateEvaluator(bySource)
+    expect(reasons({ a: 1 }, { type: 'object', properties: { a: node('unjudged') } })).toEqual({
+      valid: false,
+      errors: ['a: Not judged by its $predicate: no engine for it'],
+    })
+    // a predicate that ran and said no is reported as it was
+    expect(reasons(1, node('no'))).toEqual({ valid: false, errors: ['root: Predicate mismatch'] })
+  })
+
+  test('it is an answer about the validation, and not a branch that did not match', () => {
+    setPredicateEvaluator(bySource)
+    const expected = {
+      valid: false,
+      errors: ['root: Not judged by its $predicate: no engine for it'],
+    }
+    // in each, the other branch matches: counted as a "no", the first would leave a valid value
+    expect(reasons(1, { oneOf: [node('unjudged'), node('yes')] })).toEqual(expected)
+    expect(reasons(1, { anyOf: [node('unjudged'), node('yes')] })).toEqual(expected)
+    expect(reasons(1, { anyOf: [{ oneOf: [node('unjudged'), node('yes')] }, node('yes')] })).toEqual(expected)
+    // an anyOf that has matched asks no further
+    expect(validate(1, { anyOf: [node('yes'), node('unjudged')] })).toBe(true)
+    expect(validate(1, { oneOf: [node('no'), node('yes')] })).toBe(true)
+  })
+
+  test('an evaluator that sets a reason and answers true has still not judged it', () => {
+    setPredicateEvaluator((_source, _value, scope) => {
+      if (scope) scope.refused = 'unsure'
+      return true
+    })
+    expect(validate(1, node('any'))).toBe(false)
+  })
+
+  test('filter and agentContract say it too', () => {
+    setPredicateEvaluator(bySource)
+    const schema: JSONSchema = {
+      oneOf: [{ type: 'object', $predicate: 'unjudged' }, { type: 'object' }],
+    }
+    const result = filter({ a: 1 }, schema)
+    expect(result).toBeInstanceOf(Error)
+    expect(result.message).toMatch(/Not judged by its \$predicate: no engine for it/)
+    const refused = agentContract({ app: schema }).check('app', { a: 1 }, { root: 'app', proposed: { a: 1 } })
+    expect(refused).toBeInstanceOf(Error)
+    expect((refused as Error).message).toMatch(/Not judged by its \$predicate: no engine for it/)
+  })
+
+  test('an evaluator that takes two arguments works as it did', () => {
+    setPredicateEvaluator(testEvaluator)
+    expect(validate(4, { oneOf: [evenSchema, { type: 'string' }] })).toBe(true)
+    expect(validate(3, { oneOf: [evenSchema, { type: 'string' }] })).toBe(false)
   })
 })
