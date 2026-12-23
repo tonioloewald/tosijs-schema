@@ -1,4 +1,4 @@
-# tosijs-schema v1.16.0
+# tosijs-schema v1.16.1
 
 Schema-first validation for TypeScript/JavaScript — plain JSON Schema is the
 source of truth; types are inferred from it, not the other way around. ~11kB gzipped (or ~1.6kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
@@ -39,7 +39,7 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
   format: tjs-lang's docs/predicate-source-format.md (one arrow function, or a
   cluster whose last function is the entry). It is code: tjs-lang runs only
   sources marked `trustPredicate(source)`. It runs last at its node; only `true`
-  accepts. The evaluator's third argument (1.15.0) is one object per validation;
+  accepts, and it never sees null/undefined, so give the node a `type`. The evaluator's third argument (1.15.0) is one object per validation;
   setting `scope.refused = reason` means "not judged", which makes the whole
   validation false (a bare `false` is an ordinary no).
 - `agentContract(schemas, options?)`: contract gate for agent write surfaces
@@ -71,7 +71,7 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
 - `M` / `M.func`: railway-oriented pipelines with schema-validated I/O and
   timeouts.
 - Tree-shakeable: `sideEffects: false`, per-concern modules. Named imports
-  shake to ~4.2–6.8kB; `tosijs-schema/infer` is a self-contained ~1.6kB subpath.
+  shake to ~4.4–6.9kB; `tosijs-schema/infer` is a self-contained ~1.6kB subpath.
 
 ## Files
 

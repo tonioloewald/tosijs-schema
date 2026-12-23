@@ -445,6 +445,29 @@ var setKey = (o, k, v) => {
   }
 };
 var STRIDE = 97;
+var ownIndexes = (v, from) => {
+  const len = v.length;
+  const found = [];
+  for (const k of ownKeys(v)) {
+    const i = Number(k);
+    if (i >= from && i < len && Number.isInteger(i) && String(i) === k)
+      found.push(i);
+  }
+  return found;
+};
+var mapItems = (data, fn) => {
+  const len = data.length;
+  let i = 0;
+  while (i < len && (data[i] !== undefined || hasOwn(data, i)))
+    i++;
+  if (i === len)
+    return data.map(fn);
+  const out = [];
+  out.length = len;
+  for (const k of ownIndexes(data, 0))
+    out[k] = fn(data[k], k);
+  return out;
+};
 var ENFORCED_KEYWORDS = new Set([
   "type",
   "properties",
@@ -705,15 +728,25 @@ function validateResolved(val, schema, opts, sharedScope) {
         }
       } else if (s.items !== undefined) {
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE);
-        for (let i = 0;i < len; i += step) {
-          const idx = step > 1 && i > len - 1 - step ? len - 1 : i;
+        let own;
+        let end = len;
+        for (let i = 0;i < end; i += step) {
+          const idx = own ? own[i] : step > 1 && i > len - 1 - step ? len - 1 : i;
+          const item = v[idx];
           path.push(idx);
-          const ok = walk(v[idx], s.items);
+          const ok = walk(item, s.items);
           path.pop();
           if (!ok)
             return false;
+          if (own)
+            continue;
           if (idx === len - 1)
             break;
+          if (item === undefined && step === 1 && !hasOwn(v, idx)) {
+            own = ownIndexes(v, idx + 1);
+            end = own.length;
+            i = -1;
+          }
         }
       }
     }
@@ -772,24 +805,50 @@ function filter(data, builderOrSchema, opts) {
   }
   return filtered;
 }
-function filterData(data, schema, fullScan, trials) {
-  if (data === null || data === undefined) {
-    return data;
+var MAX_MERGES = 1e5;
+var MERGED = Symbol("merged");
+var filterChild = (v, key, schema, fullScan, trials, spot) => {
+  if (v === null || typeof v !== "object")
+    return v;
+  let at;
+  if (spot) {
+    spot.inner ??= new Map;
+    at = spot.inner.get(key);
+    if (!at)
+      spot.inner.set(key, at = {});
   }
+  return filterData(v, schema, fullScan, trials, at);
+};
+function filterData(data, schema, fullScan, trials, spot) {
+  if (data === null || typeof data !== "object")
+    return data;
   if (schema === null || typeof schema !== "object")
     return data;
   if (schema instanceof Prune)
     return schema.sides.reduce((d, side) => pruneForbidden(d, side), data);
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
+    const known = spot?.done?.get(schema);
+    if (known) {
+      if (known.refused !== undefined)
+        trials.refused = known.refused;
+      return known.value;
+    }
+    const at = spot ?? {};
+    if (schema[MERGED] && (at.merges = (at.merges ?? 0) + 1) > MAX_MERGES) {
+      throw new Error(`nested unions need over ${MAX_MERGES} combinations of branches at one value`);
+    }
     const { anyOf, oneOf, ...siblings } = schema;
     const rest = Object.keys(siblings).length ? siblings : null;
-    if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials);
-    }
-    return filterAnyOf(data, anyOf, rest, fullScan, trials);
+    const chosen = {};
+    const value = Array.isArray(oneOf) ? filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, chosen, at) : filterAnyOf(data, anyOf, rest, fullScan, chosen, at);
+    if (chosen.refused !== undefined)
+      trials.refused = chosen.refused;
+    if (spot)
+      (spot.done ??= new Map).set(schema, { value, refused: chosen.refused });
+    return value;
   }
   const t = schema.type;
-  const asObject = (t === "object" || !t && objectKeywordsPresent(schema)) && typeof data === "object" && !Array.isArray(data);
+  const asObject = (t === "object" || !t && objectKeywordsPresent(schema)) && !Array.isArray(data);
   const asArray = (t === "array" || !t && arrayKeywordsPresent(schema)) && Array.isArray(data);
   if (asObject && !schema.properties && schema.additionalProperties === false) {
     return {};
@@ -800,7 +859,7 @@ function filterData(data, schema, fullScan, trials) {
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials));
+          setKey(result, key, filterChild(data[key], key, schema.properties[key], fullScan, trials, spot));
         }
       }
     }
@@ -808,7 +867,7 @@ function filterData(data, schema, fullScan, trials) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key))
           continue;
-        setKey(result, key, filterData(data[key], apSchema, fullScan, trials));
+        setKey(result, key, filterChild(data[key], key, apSchema, fullScan, trials, spot));
       }
     }
     return result;
@@ -816,9 +875,9 @@ function filterData(data, schema, fullScan, trials) {
   if (asArray) {
     if (schema.items) {
       if (Array.isArray(schema.items)) {
-        return data.slice(0, schema.items.length).map((item, i) => filterData(item, schema.items[i], fullScan, trials));
+        return data.slice(0, schema.items.length).map((item, i) => filterChild(item, i, schema.items[i], fullScan, trials, spot));
       } else {
-        return data.map((item) => filterData(item, schema.items, fullScan, trials));
+        return mapItems(data, (item, i) => filterChild(item, i, schema.items, fullScan, trials, spot));
       }
     }
     return data;
@@ -839,7 +898,7 @@ function pruneForbidden(data, schema) {
     const items = schema.items;
     if (items === null || typeof items !== "object")
       return data;
-    return data.map((v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items));
+    return mapItems(data, (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items));
   }
   const props = schema.properties && typeof schema.properties === "object" ? schema.properties : null;
   const ap = schema.additionalProperties;
@@ -862,7 +921,7 @@ function stripSchema(rest, branch) {
   const hasUnion = (x) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf);
   if (hasUnion(rest) && hasUnion(branch))
     return new Prune([rest, branch]);
-  const out = { ...rest, ...branch };
+  const out = { ...rest, ...branch, [MERGED]: true };
   if (rest.properties || branch.properties) {
     const props = { ...rest.properties, ...branch.properties };
     if (rest.properties && branch.properties) {
@@ -902,10 +961,10 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
     return false;
   }
 };
-function filterAnyOf(data, branches, rest, fullScan, trials) {
+function filterAnyOf(data, branches, rest, fullScan, trials, spot) {
   for (const sub of branches) {
     const trial = {};
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, spot);
     if (!fitsBoth(candidate, rest, sub, fullScan, trial))
       continue;
     if (trial.refused !== undefined)
@@ -914,7 +973,7 @@ function filterAnyOf(data, branches, rest, fullScan, trials) {
   }
   return pruneForbidden(data, rest);
 }
-function filterOneOf(data, branches, rest, fullScan, trials) {
+function filterOneOf(data, branches, rest, fullScan, trials, spot) {
   const origMatches = [];
   const unstripped = {};
   for (const sub of branches) {
@@ -926,7 +985,7 @@ function filterOneOf(data, branches, rest, fullScan, trials) {
   if (unstripped.refused !== undefined)
     origMatches.length = 0;
   if (origMatches.length === 1)
-    return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials);
+    return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials, spot);
   if (origMatches.length > 1)
     return data;
   const size = (x) => {
@@ -943,7 +1002,7 @@ function filterOneOf(data, branches, rest, fullScan, trials) {
   let tie = false;
   for (const sub of branches) {
     const trial = {};
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
+    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, spot);
     if (!fitsBoth(candidate, rest, sub, fullScan, trial))
       continue;
     if (trial.refused !== undefined) {

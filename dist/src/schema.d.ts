@@ -277,9 +277,9 @@ export interface ValidateOptions {
  * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
  * throws on a well-formed schema.
  *
- * Checks every item, so it takes time proportional to the data (for a sparse
- * array, to its `length`; cap that with `maxItems`). `{ strict: false }`
- * samples large arrays and dictionaries instead; see {@link ValidateOptions}.
+ * Checks every item, so it takes time proportional to the data.
+ * `{ strict: false }` samples large arrays and dictionaries instead; see
+ * {@link ValidateOptions}.
  * (Through 1.15.0 sampling was the default.)
  *
  * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`

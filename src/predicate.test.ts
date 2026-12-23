@@ -9,7 +9,7 @@ import {
   type PredicateScope,
   type JSONSchema,
 } from './schema'
-import { agentContract, checkExamples } from './contract'
+import { agentContract, checkExamples, unenforcedKeywords } from './contract'
 import { standInEvaluator } from './test-helpers'
 
 /**
@@ -379,5 +379,27 @@ describe('one validation, as its evaluator sees it (PredicateScope, #5796, #5797
     setPredicateEvaluator(standInEvaluator)
     expect(validate(4, { oneOf: [evenSchema, { type: 'string' }] })).toBe(true)
     expect(validate(3, { oneOf: [evenSchema, { type: 'string' }] })).toBe(false)
+  })
+})
+
+describe('null and undefined are the type\'s business, never the predicate\'s (board #5864)', () => {
+  const NOT_NULL = '(v) => v !== null && v !== undefined'
+
+  test('with no type, nothing settles them, so they pass unasked', () => {
+    let asked = 0
+    setPredicateEvaluator((source, value, scope) => (asked++, standInEvaluator(source, value, scope)))
+    for (const v of [null, undefined]) expect(validate(v, { $predicate: NOT_NULL })).toBe(true)
+    expect(asked).toBe(0)
+    // a type settles them
+    for (const v of [null, undefined]) expect(validate(v, { type: 'string', $predicate: NOT_NULL })).toBe(false)
+    expect(asked).toBe(0)
+    expect(validate('x', { type: 'string', $predicate: NOT_NULL })).toBe(true)
+  })
+
+  test('the gap is reported, and a gate refuses to be built on it', () => {
+    setPredicateEvaluator(standInEvaluator)
+    expect(unenforcedKeywords({ $predicate: NOT_NULL }).join()).toContain('null/undefined')
+    expect(() => agentContract({ a: { $predicate: NOT_NULL } })).toThrow('add an explicit type')
+    expect(unenforcedKeywords({ type: 'string', $predicate: NOT_NULL })).toEqual([])
   })
 })

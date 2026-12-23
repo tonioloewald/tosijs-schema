@@ -210,6 +210,23 @@ element and closes objects), which is a silent behavior change to a deprecated
 API. It stays as-is, marked `@deprecated` in JSDoc (the house convention), and
 gets removed at the next major.
 
+A `$predicate` is never asked about `null` or `undefined`, and with no `type`
+beside it they pass (2026-12-24, asked by tjs-lang, board #5864). `type` settles
+null everywhere else, `.optional` depends on that (a nullable field would
+otherwise put `null` to `(v) => v.length > 2`), and it has been the documented
+rule since 1.5.0. Asking only when there is no `type` would close the gap for
+plain `validate`, but it is a breaking change, and the gates and
+`unenforcedKeywords` already report such a node. Reconsider if a consumer is
+bitten by it through plain `validate`.
+
+`filter` gives up at 100,000 merged branch combinations per value (2026-12-24,
+board #5826). Remembering results fixes the nesting where branches share a
+subschema. Where siblings and branches declare the same key, each combination
+really is a different schema, so there is nothing to reuse, and a loud `Error`
+is within `filter`'s contract where a hang is not. The first draft said 10,000,
+which refused inputs 1.16.0 answered correctly in 50 ms. At 100,000 the inputs
+it refuses took 0.3 to 5.5 s before. It isn't an option until someone needs one.
+
 `affectedRoots` returns a fresh copy that callers may mutate (2026-09-14). It is
 documented, and tampering with it can't affect the gate.
 
