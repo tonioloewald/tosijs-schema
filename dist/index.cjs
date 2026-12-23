@@ -51,6 +51,7 @@ __export(exports_tosijs_schema, {
   TimeoutError: () => TimeoutError,
   agentContract: () => agentContract,
   checkExamples: () => checkExamples,
+  contractValidator: () => contractValidator,
   createM: () => createM,
   diff: () => diff,
   enforcedSubschemas: () => enforcedSubschemas,
@@ -82,7 +83,7 @@ var isFullDate = (v) => {
   const max = mo === 2 && y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 29 : DAYS_IN_MONTH[mo - 1];
   return d <= max;
 };
-var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/;
+var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 var FORMAT_VALIDATORS = {
   email: (v) => {
     if (/\s/.test(v))
@@ -109,9 +110,13 @@ var FORMAT_VALIDATORS = {
     if (!m || !isFullDate(m[1]))
       return false;
     const hh = +m[2], mm = +m[3], ss = +m[4];
-    if (hh > 23 || mm > 59)
+    const oh = +(m[6] ?? 0), om = +(m[7] ?? 0);
+    if (hh > 23 || mm > 59 || oh > 23 || om > 59)
       return false;
-    return ss <= 59 || ss === 60 && hh === 23 && mm === 59;
+    if (ss <= 59)
+      return true;
+    const offset = (oh * 60 + om) * (m[5] === "-" ? -1 : 1);
+    return ss === 60 && (hh * 60 + mm - offset + 1440) % 1440 === 1439;
   },
   emoji: (v) => new RegExp(RX_EMOJI_ATOM, "u").test(v)
 };
@@ -204,6 +209,7 @@ var create = (s, optional = false) => ({
   },
   step: (v) => create({ ...s, multipleOf: v }, optional)
 });
+var NOT_JUDGED = "Not judged by its $predicate: ";
 var predicateEvaluator = null;
 function setPredicateEvaluator(fn) {
   const prev = predicateEvaluator;
@@ -473,7 +479,7 @@ function validate(val, builderOrSchema, opts) {
   }
   return validateResolved(val, schema, opts);
 }
-function validateResolved(val, schema, opts) {
+function validateResolved(val, schema, opts, scope = predicateEvaluator ? {} : undefined) {
   const onError = typeof opts === "function" ? opts : opts?.onError;
   const fullScan = typeof opts === "object" ? opts?.strict ?? opts?.fullScan ?? false : false;
   const path = [];
@@ -490,10 +496,12 @@ function validateResolved(val, schema, opts) {
     if (Array.isArray(s.anyOf)) {
       let matched = false;
       for (const sub of s.anyOf) {
-        if (validateResolved(v, sub, { strict: fullScan })) {
+        if (validateResolved(v, sub, { strict: fullScan }, scope)) {
           matched = true;
           break;
         }
+        if (scope?.refused !== undefined)
+          return err(NOT_JUDGED + scope.refused);
       }
       if (!matched)
         return err("Union mismatch");
@@ -502,11 +510,13 @@ function validateResolved(val, schema, opts) {
       warnExpensive();
       let matches = 0;
       for (const sub of s.oneOf) {
-        if (validateResolved(v, sub, { strict: fullScan })) {
+        if (validateResolved(v, sub, { strict: fullScan }, scope)) {
           matches++;
           if (matches > 1)
             break;
         }
+        if (scope?.refused !== undefined)
+          return err(NOT_JUDGED + scope.refused);
       }
       if (matches !== 1)
         return err(`oneOf: matched ${matches} branches, need exactly 1`);
@@ -553,7 +563,10 @@ function validateResolved(val, schema, opts) {
         return err("Expected null");
     }
     if (s.$predicate && predicateEvaluator) {
-      if (!predicateEvaluator(s.$predicate, v))
+      const ok = predicateEvaluator(s.$predicate, v, scope);
+      if (scope?.refused !== undefined)
+        return err(NOT_JUDGED + scope.refused);
+      if (!ok)
         return err("Predicate mismatch");
     }
     if (typeof v === "number") {
@@ -1303,6 +1316,33 @@ function unenforcedKeywords(schema) {
     return [];
   return unenforced(s);
 }
+var judge = (value, schema, strict) => {
+  const reasons = [];
+  try {
+    return validateResolved(value, schema, {
+      strict,
+      onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`)
+    }) || reasons.join("; ");
+  } catch (e) {
+    return `internal validation error: ${e.message}`;
+  }
+};
+var contractValidator = (value, schema) => {
+  try {
+    const plain = toPlain(schema);
+    const dead = unenforced(plain);
+    if (dead.length > 0) {
+      return new Error(`schema uses keyword(s) validate does not enforce — ${dead.join(", ")}`);
+    }
+    if (hasPredicate(plain) && getPredicateEvaluator() == null) {
+      return new Error("schema carries a $predicate but no evaluator is registered");
+    }
+    const verdict = judge(value, plain, true);
+    return verdict === true ? true : new Error(verdict);
+  } catch (e) {
+    return new Error(`internal validation error: ${e.message}`);
+  }
+};
 var agentContract = (schemas, options) => {
   const rawStrict = options?.strict;
   if (rawStrict !== undefined && typeof rawStrict !== "boolean") {
@@ -1390,17 +1430,8 @@ var agentContract = (schemas, options) => {
       if (predicated[proposal.root] && getPredicateEvaluator() == null) {
         return new Error(`contract breach at ${at} — contracted root '${proposal.root}' carries ` + `a $predicate but no evaluator is registered; the gate would fail open`);
       }
-      const reasons = [];
-      let ok;
-      try {
-        ok = validateResolved(proposal.proposed, schema, {
-          strict,
-          onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`)
-        });
-      } catch (e) {
-        return new Error(`contract violation at ${at} — internal validation error: ${e.message}`);
-      }
-      return ok ? true : new Error(`contract violation at ${at} — ${reasons.join("; ")}`);
+      const verdict = judge(proposal.proposed, schema, strict);
+      return verdict === true ? true : new Error(`contract violation at ${at} — ${verdict}`);
     },
     describe: () => {
       const out = {};
@@ -1444,12 +1475,13 @@ function checkExamples(schemaOrBuilder) {
     if (Array.isArray(s.examples)) {
       s.examples.forEach((example, index) => {
         const reasons = [];
+        const scope = {};
         let ok;
         try {
           ok = validateResolved(example, s, {
             strict: true,
             onError: (p, m) => void reasons.push(`${p}: ${m}`)
-          });
+          }, scope);
         } catch (e) {
           ok = false;
           reasons.push(`internal validation error: ${e.message}`);
@@ -1459,7 +1491,7 @@ function checkExamples(schemaOrBuilder) {
             schemaPath: at,
             kind: "example",
             index,
-            problem: "rejected",
+            problem: scope.refused === undefined ? "rejected" : "unverifiable",
             reasons
           });
         } else if (getPredicateEvaluator() == null && nodeHasPredicate()) {
@@ -1474,13 +1506,26 @@ function checkExamples(schemaOrBuilder) {
     }
     if (Array.isArray(s.$counterexamples)) {
       s.$counterexamples.forEach((counter, index) => {
+        const reasons = [];
+        const scope = {};
         let passes;
         try {
-          passes = validateResolved(counter, s, { strict: true });
+          passes = validateResolved(counter, s, {
+            strict: true,
+            onError: (p, m) => void reasons.push(`${p}: ${m}`)
+          }, scope);
         } catch {
           passes = false;
         }
-        if (passes) {
+        if (scope.refused !== undefined) {
+          findings.push({
+            schemaPath: at,
+            kind: "counterexample",
+            index,
+            problem: "unverifiable",
+            reasons
+          });
+        } else if (passes) {
           const unverifiable = getPredicateEvaluator() == null && nodeHasPredicate();
           findings.push({
             schemaPath: at,

@@ -54,9 +54,10 @@ export interface JSONSchema {
      * Computational validation (progressive enhancement). The value is the
      * *source* of a predicate (conceptually: takes the value at this node,
      * returns boolean) — the "computational half" plain JSON Schema can't
-     * express (open value grammars, recursive structure). The exact source
-     * format is defined by the registered evaluator, pending a specification
-     * from the canonical engine (tjs-lang).
+     * express (open value grammars, recursive structure). Opaque here: the
+     * registered evaluator reads it. The canonical format is tjs-lang's
+     * docs/predicate-source-format.md: one arrow function, or a cluster of
+     * function declarations whose last one is the entry.
      *
      * A naive validator ignores this keyword and checks only the structural part.
      * A predicate-aware one runs it — but only when an evaluator has been
@@ -90,9 +91,25 @@ export interface JSONSchema {
  * Evaluates a `$predicate` source against a value. Registered by a consumer that
  * has a predicate engine (e.g. `tjs-lang`'s `createPredicateEvaluator()`), so
  * this library carries no such dependency. Must fail closed (return `false`) on
- * an unverifiable/unsafe source rather than throw.
+ * an unverifiable/unsafe source rather than throw, and can say that it did not
+ * judge the value through its {@link PredicateScope}.
  */
-export type PredicateEvaluator = (source: string, value: unknown) => boolean;
+export type PredicateEvaluator = (source: string, value: unknown, scope?: PredicateScope) => boolean;
+/**
+ * One object per top-level validation, handed to every evaluator call that
+ * validation makes, its union branches included. An evaluator may keep in it
+ * (or keyed by it) whatever it prepared, and sets `refused` to a reason when it
+ * did not judge the value. That is an answer about the whole validation, which
+ * is then false, and not about one branch of a union: `onError` gets
+ * `Not judged by its $predicate: <reason>` at the node, or at the outermost
+ * union when the node is inside a branch.
+ *
+ * {@link filter} runs several validations (each branch trial has its own
+ * stripped candidate), so each has its own scope.
+ */
+export interface PredicateScope {
+    refused?: string;
+}
 /**
  * Register (or clear, with `null`) the evaluator used for the `$predicate`
  * keyword. Until one is set, `$predicate` is ignored and validation is purely
@@ -239,15 +256,31 @@ export declare const ENFORCED_KEYWORDS: ReadonlySet<string>;
 export type ErrorHandler = (path: string, msg: string) => void;
 export interface ValidateOptions {
     onError?: ErrorHandler;
-    /** Enable strict validation: no stride sampling (full array/dict scan). maxProperties is enforced regardless (v1.9.0). */
+    /**
+     * Check EVERY item. Without it, an array or dictionary of 194+ items is
+     * sampled, and most single bad items pass. Always set it for untrusted data.
+     */
     strict?: boolean;
     /** @deprecated Use `strict` instead. */
     fullScan?: boolean;
 }
+/**
+ * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never throws.
+ *
+ * **By default an array or dictionary of 194+ items is SAMPLED, not checked in
+ * full**, at positions anyone can compute from its length. Pass
+ * `{ strict: true }` for untrusted data.
+ *
+ * Keywords outside `ENFORCED_KEYWORDS` are ignored; `unenforcedKeywords(schema)`
+ * lists the ones a schema uses.
+ */
 export declare function validate(val: any, builderOrSchema: Base<any> | Record<string, any> | boolean, opts?: ValidateOptions | ErrorHandler): boolean;
 export interface FilterOptions {
     onError?: ErrorHandler;
-    /** Enable strict validation: no stride sampling (full array/dict scan). maxProperties is enforced regardless (v1.9.0). */
+    /**
+     * Check EVERY item. Without it, an array or dictionary of 194+ items is
+     * sampled, and most single bad items pass. Always set it for untrusted data.
+     */
     strict?: boolean;
     /** @deprecated Use `strict` instead. */
     fullScan?: boolean;
@@ -259,5 +292,10 @@ export interface FilterOptions {
      */
     skipValidation?: boolean;
 }
+/**
+ * Strip what the schema doesn't allow, then validate the result: the stripped
+ * data, or an `Error`. The validation SAMPLES collections of 194+ items, as
+ * `validate` does; pass `{ strict: true }` for untrusted data.
+ */
 export declare function filter(data: any, builderOrSchema: Base<any> | Record<string, any> | boolean, opts?: FilterOptions | ErrorHandler): any;
 export declare function diff(a: any, b: any): any;

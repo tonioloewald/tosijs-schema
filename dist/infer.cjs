@@ -57,7 +57,7 @@ var isFullDate = (v) => {
   const max = mo === 2 && y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 29 : DAYS_IN_MONTH[mo - 1];
   return d <= max;
 };
-var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$/;
+var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 var FORMAT_VALIDATORS = {
   email: (v) => {
     if (/\s/.test(v))
@@ -84,9 +84,13 @@ var FORMAT_VALIDATORS = {
     if (!m || !isFullDate(m[1]))
       return false;
     const hh = +m[2], mm = +m[3], ss = +m[4];
-    if (hh > 23 || mm > 59)
+    const oh = +(m[6] ?? 0), om = +(m[7] ?? 0);
+    if (hh > 23 || mm > 59 || oh > 23 || om > 59)
       return false;
-    return ss <= 59 || ss === 60 && hh === 23 && mm === 59;
+    if (ss <= 59)
+      return true;
+    const offset = (oh * 60 + om) * (m[5] === "-" ? -1 : 1);
+    return ss === 60 && (hh * 60 + mm - offset + 1440) % 1440 === 1439;
   },
   emoji: (v) => new RegExp(RX_EMOJI_ATOM, "u").test(v)
 };

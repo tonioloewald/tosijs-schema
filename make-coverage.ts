@@ -138,46 +138,6 @@ const version = (await Bun.file('package.json').json()).version
   }
 }
 
-// --- size-CLAIM gate. The README table is generated, but the prose around
-// it is not: "~9kB" survived in the README, llms.txt and CLAUDE.md after the
-// bundle passed 9.9 kB, and "~6kB" outlived its release by several. Every
-// `N kB` figure in the hand-written docs must be what one of OUR measured
-// entry points rounds to at the claim's own precision (a range must be the
-// per-import min–max), or a competitor figure listed in EXTERNAL_KB. When
-// this fails, update the claim — or, for a new competitor figure, list it.
-// Limit: it matches by NUMBER, not by which entry a sentence means, so a
-// whole-library claim that happens to equal a per-import size (README's
-// "~64kB vs ~6kB" passed because agentContract rounds to 6) is not caught.
-{
-  const EXTERNAL_KB = [14, 64] // Zod and TypeBox bundles in the README comparison
-  const kib = (name: string) => gzBytes[name]! / 1024
-  const fits = (claim: string, value: number) =>
-    claim.includes('.') ? value.toFixed(claim.split('.')[1]!.length) === claim : String(Math.round(value)) === claim
-  const ours = Object.keys(gzBytes).map(kib)
-  const imports = ENTRY_POINTS.map(kib)
-  const stale: string[] = []
-  for (const file of ['README.md', 'llms.txt', 'CLAUDE.md', 'CONTEXT.md', 'AGENTS.md']) {
-    if (!existsSync(join(repoDir, file))) continue
-    readFileSync(join(repoDir, file), 'utf8').split('\n').forEach((line, i) => {
-      for (const m of line.matchAll(/(\d+(?:\.\d+)?)(?:\s?[–-]\s?(\d+(?:\.\d+)?))?\s?kB\b/g)) {
-        const [text, lo, hi] = m as unknown as [string, string, string | undefined]
-        const ok = hi
-          ? fits(lo, Math.min(...imports)) && fits(hi, Math.max(...imports))
-          : ours.some((v) => fits(lo, v)) || EXTERNAL_KB.includes(Number(lo))
-        if (!ok) stale.push(`${file}:${i + 1}: "${text}"`)
-      }
-    })
-  }
-  if (stale.length) {
-    const now = Object.entries(gzBytes).map(([n, b]) => `${n} ${(b / 1024).toFixed(2)}`).join(', ')
-    throw new Error(
-      `make-coverage: size claim(s) no longer match the build (kB gz: ${now}):\n  ` +
-        stale.join('\n  ') +
-        `\nupdate them, or add a competitor figure to EXTERNAL_KB`
-    )
-  }
-}
-
 // --- size DELTA against the last release's baseline (practices releasing.md
 // "Track bundle size"). The README rows above are rounded to 0.1 kB and only
 // show drift if someone reads the diff — 1.12.0 grew ~0.4 kB that way. The
@@ -289,5 +249,46 @@ llms = replaceLine(
   'tree-shaking size sentence',
 )
 await Bun.write('llms.txt', llms)
+
+// --- size-CLAIM gate, after the writes above so it judges the regenerated
+// docs. The README table is generated, but the prose around
+// it is not: "~9kB" survived in the README, llms.txt and CLAUDE.md after the
+// bundle passed 9.9 kB, and "~6kB" outlived its release by several. Every
+// `N kB` figure in the hand-written docs must be what one of OUR measured
+// entry points rounds to at the claim's own precision (a range must be the
+// per-import min–max), or a competitor figure listed in EXTERNAL_KB. When
+// this fails, update the claim — or, for a new competitor figure, list it.
+// Limit: it matches by NUMBER, not by which entry a sentence means, so a
+// whole-library claim that happens to equal a per-import size (README's
+// "~64kB vs ~6kB" passed because agentContract rounds to 6) is not caught.
+{
+  const EXTERNAL_KB = [14, 64] // Zod and TypeBox bundles in the README comparison
+  const kib = (name: string) => gzBytes[name]! / 1024
+  const fits = (claim: string, value: number) =>
+    claim.includes('.') ? value.toFixed(claim.split('.')[1]!.length) === claim : String(Math.round(value)) === claim
+  const ours = Object.keys(gzBytes).map(kib)
+  const imports = ENTRY_POINTS.map(kib)
+  const stale: string[] = []
+  for (const file of ['README.md', 'llms.txt', 'CLAUDE.md', 'CONTEXT.md', 'AGENTS.md']) {
+    if (!existsSync(join(repoDir, file))) continue
+    readFileSync(join(repoDir, file), 'utf8').split('\n').forEach((line, i) => {
+      for (const m of line.matchAll(/(\d+(?:\.\d+)?)(?:\s?[–-]\s?(\d+(?:\.\d+)?))?\s?kB\b/g)) {
+        const [text, lo, hi] = m as unknown as [string, string, string | undefined]
+        const ok = hi
+          ? fits(lo, Math.min(...imports)) && fits(hi, Math.max(...imports))
+          : ours.some((v) => fits(lo, v)) || EXTERNAL_KB.includes(Number(lo))
+        if (!ok) stale.push(`${file}:${i + 1}: "${text}"`)
+      }
+    })
+  }
+  if (stale.length) {
+    const now = Object.entries(gzBytes).map(([n, b]) => `${n} ${(b / 1024).toFixed(2)}`).join(', ')
+    throw new Error(
+      `make-coverage: size claim(s) no longer match the build (kB gz: ${now}):\n  ` +
+        stale.join('\n  ') +
+        `\nupdate them, or add a competitor figure to EXTERNAL_KB`
+    )
+  }
+}
 
 console.log(`make-coverage: ${pass} tests, ${expects} assertions, ${overall}% lines, index.js ${gzKb} kB gzipped (v${version})`)

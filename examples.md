@@ -70,15 +70,15 @@ const Person = s.object({
 }
 ```
 
-## 2. Dictionaries & Ghost Constraints
+## 2. Dictionaries & Property Counts
 
-Demonstrates `s.record` (additionalProperties) and the "Ghost" constraint behavior. `minProperties` (1) is validated strictly, while `maxProperties` (10) is included in the schema for documentation but ignored by the runtime validator for performance.
+Demonstrates `s.record` (additionalProperties) with a property count. Both `minProperties` (1) and `maxProperties` (10) are enforced in every mode.
 
 ### Definition
 ```typescript
 const AppConfig = s.record(s.union([s.string, s.number, s.boolean]))
-  .min(1)   // Validated: Must have at least 1 key
-  .max(10)  // Ghost: Documented max 10, but not validated
+  .min(1)   // At least 1 key
+  .max(10)  // At most 10
   .describe("Application Feature Flags")
 ```
 

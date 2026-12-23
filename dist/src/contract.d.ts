@@ -96,7 +96,7 @@ export declare const CONSTRAINT_DOMAINS: [string, string[]][];
  * does **not** enforce — a keyword outside `ENFORCED_KEYWORDS` (`allOf`, `not`,
  * `$ref`, `if`/`then`, `patternProperties`, …), a `format` outside
  * `ENFORCED_FORMATS`, an invalid `pattern`, a non-primitive `const`/`enum`, a
- * multi-type array, and so on — each as a `root.path.keyword` string. Empty
+ * constraint without a `type`, and so on — each as a `root.path.keyword` string. Empty
  * means the schema is fully within the enforced subset.
  *
  * This is the honest counterpart to `validate` returning a boolean: `validate`
@@ -107,6 +107,20 @@ export declare const CONSTRAINT_DOMAINS: [string, string[]][];
  * walker the gate uses, so the two never drift.
  */
 export declare function unenforcedKeywords(schema: SchemaLike): string[];
+/**
+ * The twin of {@link agentContract} for a per-value plug such as tosijs's
+ * `setContractValidator(contractValidator)`: judge ONE value against one
+ * schema and answer `true`, or an `Error` whose message is the reason.
+ *
+ * `validate` is the wrong function to hand such a plug: it answers a bare
+ * boolean, SAMPLES collections of 194+ items, and ignores keywords it does
+ * not enforce. This always scans in full, never throws, and refuses what
+ * `agentContract` refuses at construction. There is no construction step
+ * here, so those come back as an `Error` for EVERY value: a schema with
+ * anything in {@link unenforcedKeywords}, and one carrying `$predicate` while
+ * no evaluator is registered.
+ */
+export declare const contractValidator: (value: unknown, schema: SchemaLike) => true | Error;
 /**
  * Build an {@link AgentContract} over a map of root path → schema (builders
  * or plain JSON Schema). Judges every proposal against the whole-root schema,
@@ -145,9 +159,9 @@ export interface ExampleFinding {
     /**
      * `rejected` — an example its own schema refuses (a lying spec);
      * `accepted` — a counterexample the gate lets through;
-     * `unverifiable` — an example or counterexample that passes structurally
-     * but the node carries a `$predicate` and no evaluator is registered, so
-     * the computational half went unchecked — register an evaluator to settle it
+     * `unverifiable` — the computational half went unchecked: the entry passes
+     * structurally but a `$predicate` applies and no evaluator is registered, or
+     * the evaluator did not judge the value (`reasons` says why)
      */
     problem: 'rejected' | 'accepted' | 'unverifiable';
     reasons?: string[];

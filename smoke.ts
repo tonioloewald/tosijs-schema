@@ -70,7 +70,7 @@ try {
   //    so a broken exports map or a bad .d.ts is a hard failure here.
   writeFileSync(
     join(dir, 'use.ts'),
-    `import { s, validate, filter, agentContract, unenforcedKeywords, isBuilder, BUILDER, ENFORCED_KEYWORDS, type Infer } from 'tosijs-schema'
+    `import { s, validate, filter, agentContract, contractValidator, unenforcedKeywords, isBuilder, BUILDER, ENFORCED_KEYWORDS, type Infer } from 'tosijs-schema'
 import { inferSchema } from 'tosijs-schema/infer'
 
 const S = s.object({ a: s.string, n: s.number.min(0) })
@@ -88,6 +88,7 @@ const checks: Array<[string, boolean]> = [
   ['infer subpath works', inferSchema({ q: 1 }).type === 'object'],
   // each release's payload, named (habit from the v1.9.1 review): a consumer
   // must be able to reach what the release added, through the package name
+  ['1.15.0: contractValidator says why', (contractValidator('x', { type: 'number' }) as Error).message === 'root: Expected number'],
   ['1.9.1: affectedRoots + unknownPath refuse', agentContract({ 'x': S.schema }, { unknownPath: 'refuse' }).affectedRoots('x.a').length === 1],
   ['1.12.0: builders are branded', isBuilder(S) && (S as any)[BUILDER] === true],
   ['1.12.0: a stray schema key is refused, not accept-all', validate(42, { type: 'object', required: ['a'], schema: true } as any) === false],

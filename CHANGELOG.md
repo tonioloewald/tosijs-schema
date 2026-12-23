@@ -5,6 +5,75 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.15.0] — 2026-12-23
+
+**One narrow BREAKING change, toward RFC 3339:** `format: 'date-time'` now
+checks the UTC offset. Everything else is additive. See README "Upgrading → To
+1.15.0".
+
+**Licence: Apache-2.0 from this version; earlier versions remain MIT.** Docs
+and other content are CC0 1.0 (`LICENSE-CONTENT`), and the logo is CC BY 4.0
+(`LICENSE-LOGOS`).
+
+### Changed — BREAKING
+
+- **`date-time` bounds the UTC offset, and judges a leap second in UTC**
+  ([#13](https://github.com/tonioloewald/tosijs-schema/issues/13), reported by
+  trackoor). The offset was matched but never read. Affected: 1.7.0–1.14.0.
+  - `2020-01-01T10:00:00+24:00` and `1990-12-31T10:00:00+10:60`: before `true`,
+    after `false`. Offsets run 00–23 hours and 00–59 minutes.
+  - `1998-12-31T23:59:60-08:00` (07:59:60 UTC): before `true`, after `false`.
+  - `1998-12-31T15:59:60-08:00` (23:59:60 UTC): before `false`, after `true`.
+    This one is a loosening.
+  - **Migration:** a value that now fails is not an RFC 3339 timestamp; correct
+    it at its source, or drop `format`. `inferSchema(…, { formats: true })` no
+    longer labels a column holding one `date-time`.
+
+### Added
+
+- **`contractValidator(value, schema)`** (board #4318, asked for by tosijs):
+  `true`, or an `Error` with the reason. It is the per-value twin of
+  `agentContract`, for `setContractValidator(contractValidator)` in tosijs.
+  Always strict, never throws, and refuses what `agentContract` refuses at
+  construction (unenforced keywords, a `$predicate` with no evaluator).
+- **A `$predicate` evaluator gets a scope, and can say it did not judge**
+  (board #5796, #5797, patch from tjs-lang). `PredicateEvaluator` is now called
+  as `(source, value, scope)`, with one `PredicateScope` object per validation,
+  shared by its union branch trials. Setting `scope.refused` to a reason makes
+  the whole validation `false`, reported as
+  `Not judged by its $predicate: <reason>`, instead of counting as a union
+  branch that did not match. An evaluator that takes two arguments behaves as
+  before. One with a third parameter of its own now receives the scope there.
+
+### Fixed
+
+- **`checkExamples` reports an entry nothing judged as `unverifiable`,** with
+  the reason, when the evaluator refused it. A `$counterexamples` entry would
+  otherwise have looked refused by the schema. Only evaluators that set
+  `scope.refused` are affected.
+
+### Docs and tooling
+
+- **Sampling is documented as measured.** The docs said collections "over 97
+  items" are sampled. In fact everything up to 193 items is checked in full,
+  and from 194 up `validate` checks 97–145 evenly spaced items. The behavior is
+  unchanged. The docs now say first that a single bad item in a long list
+  usually passes, and that untrusted data needs `{ strict: true }`.
+- **The README's benchmark figures are re-measured** against Zod 4.6.7. A
+  strict scan is now about level with Zod, not "~2x faster". 1.15.0 itself is
+  as fast as 1.14.0 there.
+- The `$predicate` source format is specified, in tjs-lang's
+  `docs/predicate-source-format.md`; the docs point there.
+- Corrected two stale claims: an example said `maxProperties` is not validated
+  (it has been since 1.9.0), and the README said `agentContract` refuses
+  multi-type `type` arrays (legal since 1.6.0).
+
+### Size
+
+The whole bundle is 10413 B gzipped (+240 B). `validate` is +126 B (4069 →
+4195 B), `s`, `filter` and `diff` about the same, `agentContract` +136 B
+(6474 → 6610 B) and `infer` +58 B (1581 → 1639 B).
+
 ## [1.14.0] — 2026-10-25
 
 **Two BREAKING changes, both toward correctness:** a narrow one to
