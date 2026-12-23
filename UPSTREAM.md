@@ -49,13 +49,25 @@ practices: file, don't fix — never edit the other repo from here).
 
 - tosijs board [#5831](https://virta.tosijs.net/?5831) — teach
   `setContractValidator(contractValidator)`, with 1.15.0 as the minimum.
-  Answers tosijs's ask, #4318. Filed 2026-12-23.
+  Answers tosijs's ask, #4318. Filed 2026-12-23. Updated the same day for
+  1.16.0: two of its tests assert the old sampling default and will need
+  flipping.
 - tjs-lang board [#5832](https://virta.tosijs.net/?5832) — its `$predicate`
   format page implies a predicate can see `null` when `type` admits it.
   tosijs-schema never asks. Filed 2026-12-23.
 - tosijs-coding-practices board [#5828](https://virta.tosijs.net/?5828) — two
   practice docs give the old sampling rule; and release-doctor could flag
   source files git treats as binary. Filed 2026-12-23.
+- tjs-lang board [#5088](https://virta.tosijs.net/?5088) — the owner decided
+  2026-12-23 that checks inside tjs sample and the VM checks everything. So
+  tjs-lang passes `{ strict: false }` in `Type`'s checks, and needs it in
+  `Type.strip` too, now that 1.16.0 checks everything by default.
+- tosijs-platform board [#5840](https://virta.tosijs.net/?5840) — upgrade to
+  1.16.0: one test asserts the old default, and `gen.ts` validates model output
+  without `strict`. Filed 2026-12-23.
+- haltija board [#5841](https://virta.tosijs.net/?5841) — upgrade to 1.16.0:
+  `validateInput` checks request bodies without `strict`, so long lists are
+  sampled until it does. Filed 2026-12-23.
 
 ## Third-party upstream
 
