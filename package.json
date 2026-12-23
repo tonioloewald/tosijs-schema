@@ -42,11 +42,11 @@
     "!dist/**/.metadata_never_index"
   ],
   "devDependencies": {
-    "@sinclair/typebox": "^0.34.47",
+    "@sinclair/typebox": "^0.34.52",
     "@types/bun": "latest",
     "tosijs-schema-1-11": "npm:tosijs-schema@1.11.0",
-    "typescript": "^5",
-    "zod": "^4.1.12"
+    "typescript": "^5.9.3",
+    "zod": "^4.6.7"
   },
   "scripts": {
     "pack": "bun run check-bun && rm -rf dist && bun test && bun tsc --noEmit && bun bench.ts && bun examples.ts > examples.md && bun make-context.ts && bun build index.ts --target=node --format=cjs --outfile=dist/index.cjs && bun build src/infer.ts --target=node --format=cjs --outfile=dist/infer.cjs && bun build index.ts --sourcemap=linked --minify --outdir=dist && bun build src/infer.ts --sourcemap=linked --minify --outdir=dist && bunx tsc index.ts --declaration --emitDeclarationOnly --stripInternal --outDir dist --skipLibCheck && bun run show-size && bun make-coverage.ts && bun smoke.ts",
