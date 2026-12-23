@@ -12,12 +12,12 @@ to migrate.
 
 ### Fixed
 
-- **A sparse array costs what it holds, not what its `length` claims** (board
+- **A nearly empty array no longer costs what its `length` claims** (board
   #5834). An array of length 4,294,967,295 with nothing in it is a few bytes by
-  `postMessage`, and checking it took about 3 minutes if the item schema
-  accepts `undefined`. It now takes about a millisecond in `validate`, `filter`,
+  `postMessage`, and checking it took a minute or two if the item schema accepts
+  `undefined`. It now takes under a millisecond in `validate`, `filter`,
   `agentContract` and `contractValidator`, and a bad item at the far end is
-  still found.
+  still found. Arrays that are mostly full are read as before.
   - Affected: `validate` in 1.16.0, and in earlier releases with
     `{ strict: true }`. `filter` and the gates in every earlier release. JSON
     can't carry such an array.
@@ -34,8 +34,8 @@ to migrate.
 
 ### Size
 
-The whole bundle is 11094 B gzipped (+216 B), and `validate` alone is
-4596 B (+122 B). All of it is the sparse-array handling.
+The whole bundle is 11179 B gzipped (+301 B), and `validate` alone is
+4677 B (+203 B). All of it is the sparse-array handling.
 
 ## [1.16.0] — 2026-12-23
 

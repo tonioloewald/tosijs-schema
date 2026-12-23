@@ -221,6 +221,14 @@ refuse `null` for every such node, which a `type` already does by name.
 also has `const`, `enum`, `anyOf` or `oneOf` (filed). Reconsider if a consumer
 is bitten by it.
 
+A sparse array's keys are listed only when that is cheaper than counting
+(2026-12-24, board #5834). Two drafts of 1.16.1 listed them at the first hole,
+then at the 101st. Both were fast on empty arrays and ruinous on nearly full
+ones: a string per item, a `RangeError` in V8 above 16.7M, and a heap crash at
+5M items under 512 MB. The places checked are random because fixed ones could be
+filled by a sender to force the slow way. Only the speed depends on them, never
+the answer. Measure memory as well as time before changing this.
+
 `affectedRoots` returns a fresh copy that callers may mutate (2026-09-14). It is
 documented, and tampering with it can't affect the gate.
 

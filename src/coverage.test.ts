@@ -1580,7 +1580,7 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
   })
 
   test('reading by key misses nothing an index would have found', () => {
-    // 300 long, so past the first hundred holes it is read by key
+    // 300 long and nearly empty: past the 100th hole it is read by key
     const at = (define: (arr: any[]) => void) => {
       const arr = sparse({}, 300)
       define(arr)
@@ -1598,8 +1598,86 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
     expect(validate([undefined, 'bad'], list)).toBe(false)
   })
 
+  // Reading by key makes a string for every item held. On an array that is
+  // mostly full that once ended the process (1.16.1's re-review), so it must
+  // happen only where it is the cheaper way. A Proxy sees each listing.
+  const listings = (arr: any[], check: (arr: any[]) => unknown): number => {
+    let listed = 0
+    check(
+      new Proxy(arr, {
+        ownKeys: (target) => (listed++, Reflect.ownKeys(target)),
+      })
+    )
+    return listed
+  }
+  const full = (n: number, before = 0, after = 0): any[] => {
+    const arr: any[] = Array.from({ length: before + n + after }, () => 1)
+    for (let i = 0; i < before; i++) delete arr[i]
+    for (let i = before + n; i < arr.length; i++) delete arr[i]
+    return arr
+  }
+
+  test('keys are listed only for an array that is nearly all holes', () => {
+    const both: [string, (arr: any[]) => unknown][] = [
+      ['validate', (arr) => validate(arr, list)],
+      ['filter', (arr) => filter(arr, list, { skipValidation: true })],
+    ]
+    for (const [name, check] of both) {
+      const seen = (arr: any[]) => [name, listings(arr, check)]
+      expect(seen(full(20_000))).toEqual([name, 0])
+      expect(seen(full(20_000, 101))).toEqual([name, 0]) // holes first
+      expect(seen(full(20_000, 0, 20_000))).toEqual([name, 0]) // holes last
+      expect(seen(Array.from({ length: 5_000 }, () => undefined))).toEqual([name, 0])
+      expect(seen(sparse({ 5: 1 }))).toEqual([name, 1])
+    }
+  })
+
+  test('one unlucky look doesn\'t settle it: it asks again as the holes mount up', () => {
+    const arr = sparse({ 5_000: 1 }, 1e9)
+    const random = Math.random
+    let calls = 0
+    // the first place looked at, after 100 holes, is the one that holds an item
+    Math.random = () => (calls++ === 0 ? (5_000.5 - 100) / (1e9 - 100) : random())
+    try {
+      expect(listings(arr, (a) => expect(validate(a, list)).toBe(true))).toBe(1)
+      calls = 0
+      expect(listings(arr, (a) => filter(a, list, { skipValidation: true }))).toBe(1)
+    } finally {
+      Math.random = random
+    }
+  })
+
+  test('an array that can\'t list its keys is counted through', () => {
+    const arr = sparse({ 250: 'bad' }, 300)
+    const mute = new Proxy(arr, {
+      ownKeys: () => {
+        throw new RangeError('Too many properties to enumerate')
+      },
+    })
+    expect(validate(mute, list)).toBe(false)
+    expect(filter(mute, list, { skipValidation: true })[250]).toBe('bad')
+  })
+
+  test('many nearly empty arrays in one message stay cheap', () => {
+    const many = Array.from({ length: 5_000 }, () => sparse())
+    const start = performance.now()
+    expect(validate(many, { type: 'array', items: list })).toBe(true)
+    expect(filter(many, { type: 'array', items: list }).length).toBe(5_000)
+    expect(performance.now() - start).toBeLessThan(2000)
+  })
+
+  test('filter returns the kind of array it was given', () => {
+    class Rows extends Array {}
+    for (const holes of [0, 300, 1e9]) {
+      const rows = new Rows()
+      rows.length = holes
+      rows.push(1)
+      expect(filter(rows, list)).toBeInstanceOf(Rows)
+    }
+  })
+
   test('a bad item is found wherever it sits among the holes', () => {
-    // either side of the switch from counting (100 holes) to reading by key
+    // either side of the 100th hole, where reading by key is first considered
     for (const holes of [0, 1, 2, 98, 99, 100, 101, 102, 500]) {
       for (const lead of [[], [1], [1, null]]) {
         const good = [...lead]
@@ -1617,6 +1695,11 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
         const out = filter(fine, list)
         expect([label, validate(fine, list), out.length, Object.keys(out)]).toEqual([label, true, fine.length, Object.keys(fine)])
       }
+    }
+    // around the switch itself, in an array long enough to make it
+    for (let at = 95; at <= 105; at++) {
+      const arr = sparse({ [at]: 'bad' }, 1e9)
+      expect([at, validate(arr, list), filter(arr, list) instanceof Error]).toEqual([at, false, true])
     }
   })
 })

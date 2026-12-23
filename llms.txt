@@ -71,7 +71,7 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
 - `M` / `M.func`: railway-oriented pipelines with schema-validated I/O and
   timeouts.
 - Tree-shakeable: `sideEffects: false`, per-concern modules. Named imports
-  shake to ~4.4–6.9kB; `tosijs-schema/infer` is a self-contained ~1.6kB subpath.
+  shake to ~4.5–7.0kB; `tosijs-schema/infer` is a self-contained ~1.6kB subpath.
 
 ## Files
 

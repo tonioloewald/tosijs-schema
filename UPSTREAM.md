@@ -59,15 +59,22 @@ practices: file, don't fix — never edit the other repo from here).
   practice docs give the old sampling rule; and release-doctor could flag
   source files git treats as binary. Filed 2026-12-23.
 - tjs-lang board [#5088](https://virta.tosijs.net/?5088) — the owner decided
-  2026-12-23 that checks inside tjs sample and the VM checks everything. So
-  tjs-lang passes `{ strict: false }` in `Type`'s checks, and needs it in
-  `Type.strip` too, now that 1.16.0 checks everything by default.
+  2026-12-23 that checks inside tjs sample, and that `Type.strip` and the VM
+  look at every item. (An earlier note here had `strip` sampling; the owner's
+  later, more specific answer to tjs-lang replaced it.)
 - tosijs-platform board [#5840](https://virta.tosijs.net/?5840) — upgrade to
   1.16.0: one test asserts the old default, and `gen.ts` validates model output
   without `strict`. Filed 2026-12-23.
-- haltija board [#5841](https://virta.tosijs.net/?5841) — upgrade to 1.16.0:
-  `validateInput` checks request bodies without `strict`, so long lists are
-  sampled until it does. Filed 2026-12-23.
+- ✅ haltija board [#5841](https://virta.tosijs.net/?5841) — upgrade to 1.16.0:
+  `validateInput` checked request bodies without `strict`, so long lists were
+  sampled. Filed 2026-12-23, fixed the same day.
+- tjs-lang board [#5864](https://virta.tosijs.net/?5864) — INCOMING question: a
+  `$predicate` with no `type` accepts `null` unasked. Kept and documented in
+  1.16.1; see DECISIONS.md.
+- tjs-lang board [#5889](https://virta.tosijs.net/?5889) — its own array checks
+  count through a sparse array's claimed length, as ours did. Filed 2026-12-24.
+- tosijs-coding-practices board [#5890](https://virta.tosijs.net/?5890) —
+  release-doctor misses a break worded "now returns an Error". Filed 2026-12-24.
 
 ## Third-party upstream
 

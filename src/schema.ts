@@ -747,38 +747,54 @@ const setKey = (o: any, k: string, v: any) => {
 const STRIDE = 97
 
 // An array can claim a length of 4 billion and hold nothing (a few bytes by
-// structured clone). Past this many holes it is read by key, not counted
-// through. Not at the first one: listing the keys of a nearly full array costs
-// several times what checking it does.
-const MANY_HOLES = 100
-
-const isHole = (v: any[], i: number): boolean => v[i] === undefined && !hasOwn(v, i as any)
-
-// The indexes an array really holds, from `from` up. Own properties,
-// non-enumerable ones included, as for objects.
-const ownIndexes = (v: any[], from: number): number[] => {
+// structured clone). Counting through that takes a minute or more; reading it
+// by key takes nothing. But listing the keys makes a string per item held, so
+// on a nearly full array it costs far more than counting, and enough memory to
+// end the process. `heldIndexes` lists only when that is clearly the cheaper
+// way, and otherwise says to keep counting. Callers ask at the 100th blank and
+// each time the blanks double, having read `held` items by index `at`.
+const FIRST_ASK = 100
+const heldIndexes = (v: any[], at: number, held: number): number[] | undefined => {
   const len = v.length
+  const left = len - at
+  if (held * 32 > left) return
+  // All holes at 100 random places: under about 5% full. Random, so that a
+  // sender can't fill just the places that would be looked at.
+  for (let n = 0; n < 100; n++) {
+    const i = at + Math.floor(Math.random() * left)
+    if (v[i] !== undefined || hasOwn(v, i as any)) return
+  }
+  let keys: string[]
+  try {
+    keys = ownKeys(v)
+  } catch {
+    return // more than the engine can list, or a Proxy that won't say
+  }
+  // own properties, non-enumerable ones included, as for objects
   const found: number[] = []
-  for (const k of ownKeys(v)) {
+  for (const k of keys) {
     const i = Number(k)
-    if (i >= from && i < len && Number.isInteger(i) && String(i) === k) found.push(i)
+    if (i >= 0 && i < len && Number.isInteger(i) && String(i) === k) found.push(i)
   }
   return found
 }
 
-const hasManyHoles = (v: any[]): boolean => {
-  const len = v.length
-  let holes = 0
-  for (let i = 0; i < len; i++) if (v[i] === undefined && isHole(v, i) && ++holes > MANY_HOLES) return true
-  return false
-}
-
-// `data.map(fn)`, holes kept, for an array with many of them
-const mapSparse = (data: any[], fn: (item: any, i: number) => any): any[] => {
-  const out: any[] = []
-  out.length = data.length
-  for (const i of ownIndexes(data, 0)) out[i] = fn(data[i], i)
-  return out
+// `data.map(fn)`, holes kept, for an array that may be nearly all holes
+const mapItems = (data: any[], fn: (item: any, i: number) => any): any[] => {
+  const len = data.length
+  let blanks = 0
+  let ask = FIRST_ASK
+  for (let i = 0; i < len; i++) {
+    if (data[i] !== undefined || ++blanks < ask) continue
+    ask *= 2
+    const own = heldIndexes(data, i + 1, i + 1 - blanks)
+    if (!own) continue
+    const out = data.slice(0, 0) // the kind of array `map` would have made
+    out.length = len
+    for (const k of own) out[k] = fn(data[k], k)
+    return out
+  }
+  return data.map(fn)
 }
 
 /**
@@ -1156,17 +1172,21 @@ export function validateResolved(
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE)
         let own: number[] | undefined
         let end = len
-        let holes = 0
+        let blanks = 0
+        let ask = FIRST_ASK
         for (let i = 0; i < end; i += step) {
           const idx = own ? own[i]! : step > 1 && i > len - 1 - step ? len - 1 : i
           const item = v[idx]
-          // The schema alone settles `undefined`, so once one hole has passed,
-          // every hole does: skip the rest, by key if there are many.
-          if (item === undefined && step === 1 && !own && isHole(v, idx) && ++holes > 1) {
-            if (holes > MANY_HOLES) {
-              own = ownIndexes(v, idx + 1)
-              end = own.length
-              i = -1
+          // The schema alone settles `undefined`, so once one blank (a hole, or
+          // an item that is undefined) has passed, every other one does.
+          if (item === undefined && step === 1 && !own && ++blanks > 1) {
+            if (blanks === ask) {
+              ask *= 2
+              own = heldIndexes(v, idx + 1, idx + 1 - blanks)?.filter((k) => k > idx)
+              if (own) {
+                end = own.length
+                i = -1
+              }
             }
             continue
           }
@@ -1374,8 +1394,7 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
         )
       } else {
         // Array: filter each item with the same schema
-        const strip = (item: any) => filterData(item, schema.items, fullScan, trials)
-        return hasManyHoles(data) ? mapSparse(data, strip) : data.map(strip)
+        return mapItems(data, (item) => filterData(item, schema.items, fullScan, trials))
       }
     }
     return data
@@ -1400,8 +1419,7 @@ function pruneForbidden(data: any, schema: any): any {
   if (Array.isArray(data)) {
     const items = schema.items
     if (items === null || typeof items !== 'object') return data
-    const prune = (v: any, i: number) => pruneForbidden(v, Array.isArray(items) ? items[i] : items)
-    return hasManyHoles(data) ? mapSparse(data, prune) : data.map(prune)
+    return mapItems(data, (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items))
   }
   const props = schema.properties && typeof schema.properties === 'object' ? schema.properties : null
   const ap = schema.additionalProperties

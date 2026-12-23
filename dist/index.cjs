@@ -445,32 +445,49 @@ var setKey = (o, k, v) => {
   }
 };
 var STRIDE = 97;
-var MANY_HOLES = 100;
-var isHole = (v, i) => v[i] === undefined && !hasOwn(v, i);
-var ownIndexes = (v, from) => {
+var FIRST_ASK = 100;
+var heldIndexes = (v, at, held) => {
   const len = v.length;
+  const left = len - at;
+  if (held * 32 > left)
+    return;
+  for (let n = 0;n < 100; n++) {
+    const i = at + Math.floor(Math.random() * left);
+    if (v[i] !== undefined || hasOwn(v, i))
+      return;
+  }
+  let keys;
+  try {
+    keys = ownKeys(v);
+  } catch {
+    return;
+  }
   const found = [];
-  for (const k of ownKeys(v)) {
+  for (const k of keys) {
     const i = Number(k);
-    if (i >= from && i < len && Number.isInteger(i) && String(i) === k)
+    if (i >= 0 && i < len && Number.isInteger(i) && String(i) === k)
       found.push(i);
   }
   return found;
 };
-var hasManyHoles = (v) => {
-  const len = v.length;
-  let holes = 0;
-  for (let i = 0;i < len; i++)
-    if (v[i] === undefined && isHole(v, i) && ++holes > MANY_HOLES)
-      return true;
-  return false;
-};
-var mapSparse = (data, fn) => {
-  const out = [];
-  out.length = data.length;
-  for (const i of ownIndexes(data, 0))
-    out[i] = fn(data[i], i);
-  return out;
+var mapItems = (data, fn) => {
+  const len = data.length;
+  let blanks = 0;
+  let ask = FIRST_ASK;
+  for (let i = 0;i < len; i++) {
+    if (data[i] !== undefined || ++blanks < ask)
+      continue;
+    ask *= 2;
+    const own = heldIndexes(data, i + 1, i + 1 - blanks);
+    if (!own)
+      continue;
+    const out = data.slice(0, 0);
+    out.length = len;
+    for (const k of own)
+      out[k] = fn(data[k], k);
+    return out;
+  }
+  return data.map(fn);
 };
 var ENFORCED_KEYWORDS = new Set([
   "type",
@@ -734,15 +751,19 @@ function validateResolved(val, schema, opts, sharedScope) {
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE);
         let own;
         let end = len;
-        let holes = 0;
+        let blanks = 0;
+        let ask = FIRST_ASK;
         for (let i = 0;i < end; i += step) {
           const idx = own ? own[i] : step > 1 && i > len - 1 - step ? len - 1 : i;
           const item = v[idx];
-          if (item === undefined && step === 1 && !own && isHole(v, idx) && ++holes > 1) {
-            if (holes > MANY_HOLES) {
-              own = ownIndexes(v, idx + 1);
-              end = own.length;
-              i = -1;
+          if (item === undefined && step === 1 && !own && ++blanks > 1) {
+            if (blanks === ask) {
+              ask *= 2;
+              own = heldIndexes(v, idx + 1, idx + 1 - blanks)?.filter((k) => k > idx);
+              if (own) {
+                end = own.length;
+                i = -1;
+              }
             }
             continue;
           }
@@ -857,8 +878,7 @@ function filterData(data, schema, fullScan, trials) {
       if (Array.isArray(schema.items)) {
         return data.slice(0, schema.items.length).map((item, i) => filterData(item, schema.items[i], fullScan, trials));
       } else {
-        const strip = (item) => filterData(item, schema.items, fullScan, trials);
-        return hasManyHoles(data) ? mapSparse(data, strip) : data.map(strip);
+        return mapItems(data, (item) => filterData(item, schema.items, fullScan, trials));
       }
     }
     return data;
@@ -879,8 +899,7 @@ function pruneForbidden(data, schema) {
     const items = schema.items;
     if (items === null || typeof items !== "object")
       return data;
-    const prune = (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items);
-    return hasManyHoles(data) ? mapSparse(data, prune) : data.map(prune);
+    return mapItems(data, (v, i) => pruneForbidden(v, Array.isArray(items) ? items[i] : items));
   }
   const props = schema.properties && typeof schema.properties === "object" ? schema.properties : null;
   const ap = schema.additionalProperties;
