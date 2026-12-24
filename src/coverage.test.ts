@@ -1570,14 +1570,14 @@ describe('filter on nested unions', () => {
 
   test('many keys beside many unions nested directly stay cheap', () => {
     // each key was once looked up through every enclosing union: 7 s
-    const keys = Array.from({ length: 600 }, (_, i) => `k${i}`)
+    const keys = Array.from({ length: 800 }, (_, i) => `k${i}`)
     let schema: any = { required: ['k0'] }
-    for (let i = 0; i < 600; i++) schema = { anyOf: [{ required: ['no'] }, schema] }
+    for (let i = 0; i < 800; i++) schema = { anyOf: [{ required: ['no'] }, schema] }
     schema.type = 'object'
     schema.properties = Object.fromEntries(keys.map((k) => [k, { type: 'object', properties: { a: {} } }]))
     const out = quick(() => filter(Object.fromEntries(keys.map((k) => [k, { a: 1, junk: 1 }])), schema), 3000)
-    expect(Object.keys(out).length).toBe(600)
-    expect(out.k599).toEqual({ a: 1 })
+    expect(Object.keys(out).length).toBe(800)
+    expect(out.k799).toEqual({ a: 1 })
   })
 
   test("a branch's own version of a key never leaks into another branch", () => {
