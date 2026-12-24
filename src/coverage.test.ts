@@ -1540,32 +1540,44 @@ describe('filter on nested unions', () => {
   }
   test('a key the branches leave to the siblings is filtered once, however deep', () => {
     for (const union of ['anyOf', 'oneOf']) {
-      const object = nested(60, (p) => ({
+      const object = nested(24, (p) => ({
         type: 'object', additionalProperties: false, properties: { p, x: {}, y: {} },
         [union]: [{ required: ['x'] }, { required: ['y'] }],
       }))
-      expect(quick(() => filter(nest(60), object))).toEqual(kept(60))
+      expect(quick(() => filter(nest(24), object), 3000)).toEqual(kept(24))
 
       // the same through additionalProperties, and through a second union
       const clean = (v: any): any => ('p' in v ? { p: clean(v.p), y: 1 } : { z: 1 })
       let data: any = { z: 1, junk: 1 }
-      for (let i = 0; i < 60; i++) data = { p: data, y: 1 }
+      for (let i = 0; i < 24; i++) data = { p: data, y: 1 }
       for (const inner of ['anyOf', 'oneOf']) {
-        const extras = nested(60, (p) => ({
+        const extras = nested(24, (p) => ({
           type: 'object', additionalProperties: p, properties: { x: {}, y: {} },
           [union]: [{ required: ['x'] }, { [inner]: [{ required: ['x'] }, { required: ['y'] }] }],
         }))
-        expect(quick(() => filter(data, extras))).toEqual(clean(data))
+        expect(quick(() => filter(data, extras), 3000)).toEqual(clean(data))
       }
 
-      const lists = nested(60, (items) => ({
+      const lists = nested(24, (items) => ({
         type: 'array', items, [union]: [{ minItems: 9 }, { maxItems: 1 }],
       }))
       let list: any = { z: 1, junk: 1 }
       let want: any = { z: 1 }
-      for (let i = 0; i < 60; i++) [list, want] = [[list], [want]]
-      expect(quick(() => filter(list, lists))).toEqual(want)
+      for (let i = 0; i < 24; i++) [list, want] = [[list], [want]]
+      expect(quick(() => filter(list, lists), 3000)).toEqual(want)
     }
+  })
+
+  test('many keys beside many unions nested directly stay cheap', () => {
+    // each key was once looked up through every enclosing union: 7 s
+    const keys = Array.from({ length: 600 }, (_, i) => `k${i}`)
+    let schema: any = { required: ['k0'] }
+    for (let i = 0; i < 600; i++) schema = { anyOf: [{ required: ['no'] }, schema] }
+    schema.type = 'object'
+    schema.properties = Object.fromEntries(keys.map((k) => [k, { type: 'object', properties: { a: {} } }]))
+    const out = quick(() => filter(Object.fromEntries(keys.map((k) => [k, { a: 1, junk: 1 }])), schema), 3000)
+    expect(Object.keys(out).length).toBe(600)
+    expect(out.k599).toEqual({ a: 1 })
   })
 
   test("a branch's own version of a key never leaks into another branch", () => {

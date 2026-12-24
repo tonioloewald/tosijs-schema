@@ -75,6 +75,9 @@ practices: file, don't fix — never edit the other repo from here).
   count through a sparse array's claimed length, as ours did. Filed 2026-12-24.
 - tosijs-coding-practices board [#5890](https://virta.tosijs.net/?5890) —
   release-doctor misses a break worded "now returns an Error". Filed 2026-12-24.
+- tosijs-coding-practices board [#5920](https://virta.tosijs.net/?5920) — the
+  pre-commit rollout's `prepare` line needs a guard, and `core.hooksPath` points
+  at a tracked folder. Filed 2026-12-24; ours is guarded.
 
 ## Third-party upstream
 

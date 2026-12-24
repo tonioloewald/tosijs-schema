@@ -836,10 +836,7 @@ var siblingNode = (rest, key) => key === null ? rest.items : rest.properties && 
 var keepOnce = (key, v, node, fullScan, trials, kept) => {
   if (v === null || typeof v !== "object")
     return v;
-  let home;
-  for (let k = kept;k; k = k.outer)
-    if (siblingNode(k.rest, key) === node)
-      home = k;
+  const home = kept.find((k) => siblingNode(k.rest, key) === node);
   const schema = key === null ? { type: "array", items: node } : node;
   if (!home)
     return filterData(v, schema, fullScan, trials);
@@ -983,8 +980,8 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
     return false;
   }
 };
-function filterAnyOf(data, branches, rest, fullScan, trials, outer) {
-  const kept = rest === null ? undefined : { rest, done: new Map, outer };
+function filterAnyOf(data, branches, rest, fullScan, trials, outer = []) {
+  const kept = rest === null ? undefined : [...outer, { rest, done: new Map }];
   for (const sub of branches) {
     const trial = {};
     const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, kept);
@@ -996,8 +993,8 @@ function filterAnyOf(data, branches, rest, fullScan, trials, outer) {
   }
   return pruneForbidden(data, rest);
 }
-function filterOneOf(data, branches, rest, fullScan, trials, outer) {
-  const kept = rest === null ? undefined : { rest, done: new Map, outer };
+function filterOneOf(data, branches, rest, fullScan, trials, outer = []) {
+  const kept = rest === null ? undefined : [...outer, { rest, done: new Map }];
   const origMatches = [];
   const unstripped = {};
   for (const sub of branches) {

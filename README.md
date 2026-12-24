@@ -631,10 +631,10 @@ All files        |   99.80 |   99.85 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   98.99 |   99.26 | 430-436
+ src/schema.ts   |   99.00 |   99.26 | 430-436
 ```
 
-432 tests, 5186 assertions.
+433 tests, 5189 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

@@ -1315,7 +1315,6 @@ export function filter(
 interface Kept {
   rest: any
   done: Map<string | null, { value: any; refused?: string }>
-  outer?: Kept
 }
 
 const siblingNode = (rest: any, key: string | null): any =>
@@ -1329,11 +1328,12 @@ const siblingNode = (rest: any, key: string | null): any =>
 // all its items: key null), once for all the branches that leave it to the
 // siblings
 const keepOnce = (
-  key: string | null, v: any, node: any, fullScan: boolean, trials: PredicateScope, kept: Kept
+  key: string | null, v: any, node: any, fullScan: boolean, trials: PredicateScope, kept: Kept[]
 ): any => {
   if (v === null || typeof v !== 'object') return v
-  let home: Kept | undefined
-  for (let k: Kept | undefined = kept; k; k = k.outer) if (siblingNode(k.rest, key) === node) home = k
+  // outermost union first: its answer serves the most branches, and most keys
+  // are found at once
+  const home = kept.find((k) => siblingNode(k.rest, key) === node)
   const schema = key === null ? { type: 'array', items: node } : node
   if (!home) return filterData(v, schema, fullScan, trials)
   let done = home.done.get(key)
@@ -1348,7 +1348,7 @@ const keepOnce = (
 
 // `trials` learns that a union branch was chosen, here or further in, whose
 // $predicate the evaluator did not judge
-function filterData(data: any, schema: any, fullScan: boolean, trials: PredicateScope, kept?: Kept): any {
+function filterData(data: any, schema: any, fullScan: boolean, trials: PredicateScope, kept?: Kept[]): any {
   // nothing to strip from a primitive, whatever the schema
   if (data === null || typeof data !== 'object') return data
   // boolean schemas strip nothing (validation decides), and a malformed
@@ -1540,9 +1540,9 @@ const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: Pred
 // anyOf (at-least-one): strip against the first branch whose stripped
 // candidate validates — fitting the data to any one branch is correct.
 function filterAnyOf(
-  data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer?: Kept
+  data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer: Kept[] = []
 ): any {
-  const kept = rest === null ? undefined : { rest, done: new Map(), outer }
+  const kept = rest === null ? undefined : [...outer, { rest, done: new Map() }]
   for (const sub of branches) {
     const trial: PredicateScope = {}
     const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, kept)
@@ -1565,9 +1565,9 @@ function filterAnyOf(
 // keys a sibling forbids (pruneForbidden), so the outer validate surfaces a
 // loud Error rather than a lossy strip.
 function filterOneOf(
-  data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer?: Kept
+  data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer: Kept[] = []
 ): any {
-  const kept = rest === null ? undefined : { rest, done: new Map(), outer }
+  const kept = rest === null ? undefined : [...outer, { rest, done: new Map() }]
   const origMatches: any[] = []
   const unstripped: PredicateScope = {}
   for (const sub of branches) {

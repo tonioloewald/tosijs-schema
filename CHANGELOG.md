@@ -7,8 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [1.16.2] — 2026-12-24
 
-`filter` is much faster on some nested unions. Nothing to migrate: every answer
-is the same.
+`filter` is much faster on some nested unions. Nothing to migrate: the answers
+are the same.
 
 ### Fixed
 
@@ -19,10 +19,14 @@ is the same.
   a few milliseconds. Ordinary data gains too: 400,000 rows beside a 40-branch
   union went from 5.1 s to 0.2 s, in about a third of the memory.
   - **Not fixed:** a key that the siblings *and* the branches both declare is
-    still filtered per branch, and so is a node with both `oneOf` and `anyOf`.
-    Nested many levels deep, those still take time that multiplies with each
-    level, as before. Don't give `filter` a schema you don't trust. `validate`
-    was never affected.
+    still filtered per branch. So is the next union where a node has both
+    `oneOf` and `anyOf` and it sits directly in one of their branches. Nested
+    many levels deep, those still take time that multiplies with each level, as
+    before. Don't give `filter` a schema you don't trust. `validate` was never
+    affected.
+  - Data with a union at every one of several hundred levels runs out of stack
+    sooner, an `Error` from `filter`: on Node past about 360 nested lists or 640
+    objects, where it was 550 or 870.
 - `filter` no longer tries union branches on a string, number or other primitive
   before validating it, since there is nothing to strip.
 - `inferSchema` describes a key named `__proto__` like any other. It used to
@@ -30,8 +34,8 @@ is the same.
 
 ### Size
 
-The whole bundle is 11412 B gzipped (+225 B), and `filter` alone is
-6241 B (+218 B).
+The whole bundle is 11399 B gzipped (+212 B), and `filter` alone is
+6230 B (+207 B).
 
 ## [1.16.1] — 2026-12-24
 
