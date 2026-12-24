@@ -1244,7 +1244,8 @@ export interface FilterOptions {
 /**
  * Strip what the schema doesn't allow, then validate the result: the stripped
  * data, or an `Error`. The validation checks every item, as `validate` does;
- * `{ strict: false }` samples large collections instead.
+ * `{ strict: false }` samples large collections instead. Unions nested so that
+ * millions of combinations would have to be tried are an `Error` too.
  */
 export function filter(
   data: any,
@@ -1266,7 +1267,7 @@ export function filter(
   const trials: PredicateScope = {}
   let filtered: any
   try {
-    filtered = filterData(data, schema, fullScan, trials)
+    filtered = filterData(data, schema, { data, fullScan, merged: 0, spent: 0, limit: FREE_WORK }, trials)
   } catch (e) {
     // a throwing getter in the data, or a schema nested past the stack
     return new Error(`internal filter error: ${thrownReason(e)}`)
@@ -1303,12 +1304,101 @@ export function filter(
   return filtered
 }
 
+// Nested unions. Every branch is stripped together with the union's siblings,
+// so a union further in can be reached once per branch out here, per level:
+// 2 KB of schema took 7 s (board #5826). Two things stop that.
+//
+// 1. A key only the SIBLINGS declare gets the same answer in every branch, so
+//    `Kept` holds it while that union's branches are tried, and no longer. Only
+//    answers another branch will ask for are held: holding the rest once ran
+//    an ordinary 20-kind union out of memory.
+// 2. Where siblings and branches declare the SAME key, each path through the
+//    branches makes a schema of its own (MERGED), and nothing can be reused.
+//    That work is counted over the whole call, and refused past a multiple of
+//    the data's size.
+interface Kept {
+  rest: any
+  done: Map<string | null, { value: any; refused?: string }>
+  outer?: Kept
+}
+interface FilterRun {
+  data: any
+  fullScan: boolean
+  /** how many merged unions we are inside */
+  merged: number
+  spent: number
+  limit: number
+}
+const MERGED = Symbol('merged')
+// Stops within about a second for a small message, and about 13 s for each MB
+// of data at the very worst. What it refuses took 1.16.1 a quarter of a second
+// or more, multiplying with each level deeper.
+const FREE_WORK = 5_000_000
+const WORK_PER_VALUE = 200
+const WORK_PER_TRIAL = 4
+
+// How many values are in here? Stops at `enough`, and gives up on holes.
+const countValues = (root: any, enough: number): number => {
+  const todo = [root]
+  let n = 1
+  let looks = enough * 32
+  while (todo.length && n < enough) {
+    const v = todo.pop()
+    if (v === null || typeof v !== 'object') continue
+    const keys = Array.isArray(v) ? null : Object.keys(v)
+    const len = keys ? keys.length : v.length
+    for (let i = 0; i < len && n < enough && looks-- > 0; i++) {
+      const item = keys ? v[keys[i]!] : v[i]
+      if (item === undefined) continue
+      n++
+      if (item !== null && typeof item === 'object') todo.push(item)
+    }
+  }
+  return n
+}
+
+// Pay for one trial of a branch: what was made, and the keys merged to make it
+const spend = (run: FilterRun, made: any, schema: any): void => {
+  if (!run.merged) return
+  const keys = schema?.properties ? Object.keys(schema.properties).length : 0
+  run.spent += WORK_PER_TRIAL + keys + countValues(made, run.limit)
+  if (run.spent <= run.limit) return
+  // count only as much of the data as it takes to allow twice this
+  run.limit = FREE_WORK + WORK_PER_VALUE * countValues(run.data, (2 * run.spent) / WORK_PER_VALUE)
+  if (run.spent > run.limit) throw new Error('nested unions with too many combinations of branches to try')
+}
+
+// Filter one property of a value whose union is being tried (or, for an array,
+// all its items: key null), once for all the branches that leave it to the
+// siblings
+const keepOnce = (
+  key: string | null, v: any, node: any, run: FilterRun, trials: PredicateScope, kept: Kept
+): any => {
+  let home: Kept | undefined
+  for (let k: Kept | undefined = kept; k; k = k.outer) if (siblingNode(k.rest, key) === node) home = k
+  const schema = key === null ? { type: 'array', items: node } : node
+  if (!home) return filterData(v, schema, run, trials)
+  let done = home.done.get(key)
+  if (!done) {
+    const own: PredicateScope = {}
+    done = { value: filterData(v, schema, run, own), refused: own.refused }
+    home.done.set(key, done)
+  }
+  if (done.refused !== undefined) trials.refused = done.refused
+  return done.value
+}
+const siblingNode = (rest: any, key: string | null): any =>
+  key === null
+    ? rest.items
+    : rest.properties && hasOwn(rest.properties, key)
+      ? rest.properties[key]
+      : rest.additionalProperties
+
 // `trials` learns that a union branch was chosen, here or further in, whose
 // $predicate the evaluator did not judge
-function filterData(data: any, schema: any, fullScan: boolean, trials: PredicateScope): any {
-  if (data === null || data === undefined) {
-    return data
-  }
+function filterData(data: any, schema: any, run: FilterRun, trials: PredicateScope, kept?: Kept): any {
+  // nothing to strip from a primitive, whatever the schema
+  if (data === null || typeof data !== 'object') return data
   // boolean schemas strip nothing (validation decides), and a malformed
   // non-object schema (null in a branch list off the wire) must not throw —
   // filter's contract is data-or-Error
@@ -1332,10 +1422,12 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
     // strip schema keeps the anyOf, so filterData recurses into it with the
     // oneOf branch merged in. Running them in sequence let anyOf shed keys
     // only the oneOf branch declares.
-    if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials)
-    }
-    return filterAnyOf(data, anyOf, rest, fullScan, trials)
+    if (schema[MERGED]) run.merged++
+    const value = Array.isArray(oneOf)
+      ? filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf, [MERGED]: true } : rest, run, trials, kept)
+      : filterAnyOf(data, anyOf, rest, run, trials, kept)
+    if (schema[MERGED]) run.merged--
+    return value
   }
 
   const t = schema.type
@@ -1371,14 +1463,17 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials))
+          const node = schema.properties[key]
+          const v = data[key]
+          setKey(result, key, kept ? keepOnce(key, v, node, run, trials, kept) : filterData(v, node, run, trials))
         }
       }
     }
     if (apSchema) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key)) continue
-        setKey(result, key, filterData(data[key], apSchema, fullScan, trials))
+        const v = data[key]
+        setKey(result, key, kept ? keepOnce(key, v, apSchema, run, trials, kept) : filterData(v, apSchema, run, trials))
       }
     }
     return result
@@ -1386,21 +1481,15 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
 
   // For arrays, filter each item
   if (asArray) {
-    if (schema.items) {
-      if (Array.isArray(schema.items)) {
-        // Tuple: filter each item with corresponding schema
-        return data.slice(0, schema.items.length).map((item: any, i: number) =>
-          filterData(item, schema.items[i], fullScan, trials)
-        )
-      } else {
-        // Array: filter each item with the same schema
-        return mapItems(data, (item) => filterData(item, schema.items, fullScan, trials))
-      }
-    }
-    return data
+    const { items } = schema
+    if (!items) return data
+    if (kept) return keepOnce(null, data, items, run, trials, kept)
+    // a tuple's items each have a schema of their own; otherwise all share one
+    return Array.isArray(items)
+      ? data.slice(0, items.length).map((item: any, i: number) => filterData(item, items[i], run, trials))
+      : mapItems(data, (item) => filterData(item, items, run, trials))
   }
 
-  // For primitives, just return the value
   return data
 }
 
@@ -1447,7 +1536,7 @@ function stripSchema(rest: any, branch: any): any {
   // never a silent loss.
   const hasUnion = (x: any) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf)
   if (hasUnion(rest) && hasUnion(branch)) return new Prune([rest, branch])
-  const out: any = { ...rest, ...branch }
+  const out: any = { ...rest, ...branch, [MERGED]: true }
   if (rest.properties || branch.properties) {
     const props: any = { ...rest.properties, ...branch.properties }
     // a key BOTH declare merges recursively — otherwise the branch's node
@@ -1500,11 +1589,14 @@ const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: Pred
 
 // anyOf (at-least-one): strip against the first branch whose stripped
 // candidate validates — fitting the data to any one branch is correct.
-function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope): any {
+function filterAnyOf(data: any, branches: any[], rest: any, run: FilterRun, trials: PredicateScope, outer?: Kept): any {
+  const kept = rest === null ? undefined : { rest, done: new Map(), outer }
   for (const sub of branches) {
     const trial: PredicateScope = {}
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial)
-    if (!fitsBoth(candidate, rest, sub, fullScan, trial)) continue
+    const strip = stripSchema(rest, sub)
+    const candidate = filterData(data, strip, run, trial, kept)
+    spend(run, candidate, strip)
+    if (!fitsBoth(candidate, rest, sub, run.fullScan, trial)) continue
     if (trial.refused !== undefined) trials.refused = trial.refused
     return candidate
   }
@@ -1522,17 +1614,18 @@ function filterAnyOf(data: any, branches: any[], rest: any, fullScan: boolean, t
 // branch 2. Anything ambiguous (0 or >1 fit) returns unstripped, bar the
 // keys a sibling forbids (pruneForbidden), so the outer validate surfaces a
 // loud Error rather than a lossy strip.
-function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope): any {
+function filterOneOf(data: any, branches: any[], rest: any, run: FilterRun, trials: PredicateScope, outer?: Kept): any {
+  const kept = rest === null ? undefined : { rest, done: new Map(), outer }
   const origMatches: any[] = []
   const unstripped: PredicateScope = {}
   for (const sub of branches) {
-    if (fitsBoth(data, rest, sub, fullScan, unstripped)) origMatches.push(sub)
+    if (fitsBoth(data, rest, sub, run.fullScan, unstripped)) origMatches.push(sub)
     if (origMatches.length > 1) break // >1 ⇒ not oneOf-valid; result is fixed
   }
   // a refusal may be about an extra the strip would shed, so it settles nothing
   // yet: ask again about the stripped candidates below
   if (unstripped.refused !== undefined) origMatches.length = 0
-  if (origMatches.length === 1) return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials)
+  if (origMatches.length === 1) return filterData(data, stripSchema(rest, origMatches[0]), run, trials, kept)
   // matches >1 branch: not oneOf-valid. The data already fits `rest`, so there
   // is nothing it forbids to prune.
   if (origMatches.length > 1) return data
@@ -1559,8 +1652,10 @@ function filterOneOf(data: any, branches: any[], rest: any, fullScan: boolean, t
   let tie = false
   for (const sub of branches) {
     const trial: PredicateScope = {}
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial)
-    if (!fitsBoth(candidate, rest, sub, fullScan, trial)) continue
+    const strip = stripSchema(rest, sub)
+    const candidate = filterData(data, strip, run, trial, kept)
+    spend(run, candidate, strip)
+    if (!fitsBoth(candidate, rest, sub, run.fullScan, trial)) continue
     if (trial.refused !== undefined) {
       trials.refused = trial.refused
       return candidate

@@ -1,4 +1,5 @@
 import { describe, test, expect, afterAll } from 'bun:test'
+import { heapStats } from 'bun:jsc'
 import { s, validate, diff, filter, setWarnings, setPredicateEvaluator, BUILDER, isBuilder } from './schema'
 import { agentContract, checkExamples, contractValidator } from './contract'
 import { M } from './monad'
@@ -1507,6 +1508,215 @@ describe('caps are checked before a union\'s branches (v1.16.0)', () => {
           }
         }
       }
+    }
+  })
+})
+
+// Every branch is stripped together with its union's siblings, so a union
+// further in used to be filtered once per branch, per level (board #5826).
+describe('filter on nested unions', () => {
+  const nested = (depth: number, level: (inner: any) => any, leaf: any = { type: 'object', properties: { z: {} } }) => {
+    let schema = leaf
+    for (let i = 0; i < depth; i++) schema = level(schema)
+    return schema
+  }
+  const nest = (depth: number): any => {
+    let v: any = { z: 1, y: 1, junk: 1 }
+    for (let i = 0; i < depth; i++) v = { p: v, y: 1, junk: 1 }
+    return v
+  }
+  const kept = (depth: number): any => {
+    let v: any = { z: 1 }
+    for (let i = 0; i < depth; i++) v = { p: v, y: 1 }
+    return v
+  }
+  // generous: these guard against minutes, and CI machines are slow
+  const LONG = 60_000
+  const quick = (f: () => any, ms = 20_000): any => {
+    const start = performance.now()
+    const out = f()
+    expect(performance.now() - start).toBeLessThan(ms)
+    return out
+  }
+  const tooMany = (out: any) => {
+    expect(out).toBeInstanceOf(Error)
+    expect(out.message).toContain('too many combinations of branches')
+  }
+
+  test('a key the branches leave to the siblings is filtered once, however deep', () => {
+    for (const union of ['anyOf', 'oneOf']) {
+      const object = nested(60, (p) => ({
+        type: 'object', additionalProperties: false, properties: { p, x: {}, y: {} },
+        [union]: [{ required: ['x'] }, { required: ['y'] }],
+      }))
+      expect(quick(() => filter(nest(60), object))).toEqual(kept(60))
+
+      // the same through additionalProperties, and through a second union
+      const clean = (v: any): any => ('p' in v ? { p: clean(v.p), y: 1 } : { z: 1 })
+      let data: any = { z: 1, junk: 1 }
+      for (let i = 0; i < 60; i++) data = { p: data, y: 1 }
+      for (const inner of ['anyOf', 'oneOf']) {
+        const extras = nested(60, (p) => ({
+          type: 'object', additionalProperties: p, properties: { x: {}, y: {} },
+          [union]: [{ required: ['x'] }, { [inner]: [{ required: ['x'] }, { required: ['y'] }] }],
+        }))
+        expect(quick(() => filter(data, extras))).toEqual(clean(data))
+      }
+
+      const lists = nested(60, (items) => ({
+        type: 'array', items, [union]: [{ minItems: 9 }, { maxItems: 1 }],
+      }))
+      let list: any = { z: 1, junk: 1 }
+      let want: any = { z: 1 }
+      for (let i = 0; i < 60; i++) [list, want] = [[list], [want]]
+      expect(quick(() => filter(list, lists))).toEqual(want)
+    }
+  })
+
+  test("a branch's own version of a key never leaks into another branch", () => {
+    const schema = {
+      type: 'object',
+      properties: { p: { type: 'object', properties: { a: {} } }, kind: {} },
+      anyOf: [
+        { properties: { kind: { const: 1 }, p: { properties: { b: {} } }, q: { type: 'object', properties: { b: {} } } } },
+        { properties: { kind: { const: 2 }, q: { type: 'object', properties: { c: {} } } } },
+        { properties: { kind: { const: 3 }, p: { properties: { c: {} } }, q: { type: 'object', properties: { a: {} } } } },
+      ],
+    }
+    const all = { a: 1, b: 1, c: 1 }
+    const got = (kind: number) => filter({ kind, p: all, q: all }, schema)
+    expect(got(1)).toEqual({ kind: 1, p: { a: 1, b: 1 }, q: { b: 1 } })
+    expect(got(2)).toEqual({ kind: 2, p: { a: 1 }, q: { c: 1 } })
+    expect(got(3)).toEqual({ kind: 3, p: { a: 1, c: 1 }, q: { a: 1 } })
+  })
+
+  test('where siblings and branches declare the same key, it stops with an Error', () => {
+    const chain = (d: number, key: string): any => (d ? { properties: { p: chain(d - 1, key), [key]: {} } } : {})
+    const both = (d: number): any =>
+      d
+        ? { type: 'object', properties: { p: both(d - 1) }, anyOf: [{ ...chain(d, 'x'), required: ['x'] }, chain(d, 'y')] }
+        : { type: 'object', properties: { z: {} } }
+    expect(quick(() => filter(nest(10), both(10)))).toEqual(kept(10))
+    tooMany(quick(() => filter(nest(30), both(30), { skipValidation: true })))
+  }, LONG)
+
+  // each of these once ran on for minutes
+  const beside: [string, (inner: any) => any][] = [
+    ['oneOf beside anyOf', (n) => ({ oneOf: [{ required: ['x'] }, { required: ['y'] }], anyOf: [n] })],
+    ['branches that are only `true`', (n) => ({ oneOf: [true, null, true], anyOf: [n] })],
+  ]
+  const strict = { type: 'object', properties: { y: {} }, additionalProperties: false }
+  const row = { y: 1, junk: 1 }
+  for (const [name, level] of beside) {
+    test(`two unions on one node: ${name}`, () => {
+      tooMany(quick(() => filter(row, nested(30, level, strict))))
+    }, LONG)
+  }
+
+  test('the limit covers the whole call, not each row', () => {
+    const items = nested(12, beside[0]![1], strict) // one row is well within it
+    expect(filter([row], { type: 'array', items })).toEqual([{ y: 1 }])
+    tooMany(quick(() => filter(Array.from({ length: 5_000 }, () => ({ ...row })), { type: 'array', items })))
+  }, LONG)
+
+  test('an array that only claims to be long earns no extra work', () => {
+    const claims: any = { a: [], b: row }
+    claims.a.length = 4294967295
+    const b = nested(30, beside[0]![1], strict)
+    tooMany(quick(() => filter(claims, { type: 'object', properties: { a: {}, b } })))
+  }, LONG)
+
+  test('the limit grows with the data, so a long list of ordinary rows is never refused', () => {
+    const kinds = Array.from({ length: 30 }, (_, k) => ({
+      type: 'object', required: ['kind'],
+      properties: { kind: { const: k }, body: { properties: { [`f${k}`]: {}, id: {} } } },
+    }))
+    const schema = {
+      type: 'array',
+      items: {
+        type: 'object', anyOf: kinds,
+        properties: { kind: {}, body: { type: 'object', properties: { id: {} }, anyOf: [{ required: ['no'] }, { required: ['id'] }] } },
+      },
+    }
+    const rows = Array.from({ length: 20_000 }, () => ({ kind: 29, body: { id: 1, f29: 1, junk: 1 } }))
+    const out = filter(rows, schema)
+    expect(out.length).toBe(20_000)
+    expect(out[19_999]).toEqual({ kind: 29, body: { id: 1, f29: 1 } })
+  }, LONG)
+
+  test('ordinary unions are never counted, before or after a counted one', () => {
+    const kinds = Array.from({ length: 300 }, (_, k) => ({ type: 'object', properties: { kind: { const: k } }, required: ['kind'] }))
+    const schema = {
+      type: 'object',
+      properties: {
+        first: { oneOf: [{ required: ['x'] }, { required: ['y'] }], anyOf: [{ ...strict, oneOf: [{ required: ['y'] }] }] },
+        rows: { type: 'array', items: { anyOf: kinds } },
+      },
+    }
+    const rows = Array.from({ length: 6_000 }, () => ({ kind: 299, junk: 1 }))
+    const out = filter({ first: { y: 1, junk: 1 }, rows }, schema)
+    expect(out.first).toEqual({ y: 1 })
+    expect(out.rows[5_999]).toEqual({ kind: 299 })
+  }, LONG)
+
+  test('an answer nothing judged is still reported when a later branch reuses it', () => {
+    // refuses once, as an evaluator that ran out of budget would
+    let asked = 0
+    const previous = setPredicateEvaluator((_source, _value, scope) => {
+      if (asked++) return true
+      scope!.refused = 'out of budget'
+      return false
+    })
+    try {
+      const p = {
+        anyOf: [
+          { type: 'object', properties: { a: {} }, additionalProperties: false, $predicate: 'unjudged' },
+          { type: 'object', additionalProperties: true },
+        ],
+      }
+      const schema = { type: 'object', properties: { p }, anyOf: [{ required: ['no'] }, { required: ['p'] }] }
+      // `b` was shed for a branch nobody could judge, so this can't be a success
+      const out = filter({ p: { a: 1, b: 2 } }, schema)
+      expect(out).toBeInstanceOf(Error)
+      expect(out.message).toContain('out of budget')
+    } finally {
+      setPredicateEvaluator(previous)
+    }
+  })
+
+  test("what a losing branch made isn't kept", () => {
+    // 1.16.1's first draft kept it, and ran out of memory on a 20-kind union.
+    // Each branch makes its own copy of the rows; count the objects alive as
+    // the first copy and the last are checked.
+    const count = 5_000
+    const alive: number[] = []
+    const previous = setPredicateEvaluator(() => {
+      Bun.gc(true)
+      alive.push(heapStats().objectTypeCounts.Object ?? 0)
+      return true
+    })
+    try {
+      const rows = Array.from({ length: count }, (_, i) => ({ a: i, junk: 1 }))
+      const kinds = Array.from({ length: 20 }, (_, kind) => ({
+        type: 'object',
+        properties: {
+          rows: {
+            type: 'array', $predicate: 'look',
+            items: { anyOf: [{ type: 'object', properties: { b: {} }, required: ['b'] }, { type: 'object', properties: { a: {} } }] },
+          },
+          kind: { const: kind },
+        },
+      }))
+      for (const schema of [{ anyOf: kinds }, { type: 'object', properties: { id: {} }, anyOf: kinds }]) {
+        alive.length = 0
+        const nested = { type: 'object', properties: { in: schema }, anyOf: [{ required: ['no'] }, { required: ['in'] }] }
+        const out = filter({ in: { kind: 19, rows } }, nested)
+        expect(out.in.rows[count - 1]).toEqual({ a: count - 1 })
+        expect(alive.length).toBeGreaterThanOrEqual(20)
+        expect(alive[19]! - alive[0]!).toBeLessThan(4 * count)
+      }
+    } finally {
+      setPredicateEvaluator(previous)
     }
   })
 })

@@ -801,7 +801,7 @@ function filter(data, builderOrSchema, opts) {
   const trials = {};
   let filtered;
   try {
-    filtered = filterData(data, schema, fullScan, trials);
+    filtered = filterData(data, schema, { data, fullScan, merged: 0, spent: 0, limit: FREE_WORK }, trials);
   } catch (e) {
     return new Error(`internal filter error: ${thrownReason(e)}`);
   }
@@ -832,10 +832,64 @@ function filter(data, builderOrSchema, opts) {
   }
   return filtered;
 }
-function filterData(data, schema, fullScan, trials) {
-  if (data === null || data === undefined) {
-    return data;
+var MERGED = Symbol("merged");
+var FREE_WORK = 5000000;
+var WORK_PER_VALUE = 200;
+var WORK_PER_TRIAL = 4;
+var countValues = (root, enough) => {
+  const todo = [root];
+  let n = 1;
+  let looks = enough * 32;
+  while (todo.length && n < enough) {
+    const v = todo.pop();
+    if (v === null || typeof v !== "object")
+      continue;
+    const keys = Array.isArray(v) ? null : Object.keys(v);
+    const len = keys ? keys.length : v.length;
+    for (let i = 0;i < len && n < enough && looks-- > 0; i++) {
+      const item = keys ? v[keys[i]] : v[i];
+      if (item === undefined)
+        continue;
+      n++;
+      if (item !== null && typeof item === "object")
+        todo.push(item);
+    }
   }
+  return n;
+};
+var spend = (run, made, schema) => {
+  if (!run.merged)
+    return;
+  const keys = schema?.properties ? Object.keys(schema.properties).length : 0;
+  run.spent += WORK_PER_TRIAL + keys + countValues(made, run.limit);
+  if (run.spent <= run.limit)
+    return;
+  run.limit = FREE_WORK + WORK_PER_VALUE * countValues(run.data, 2 * run.spent / WORK_PER_VALUE);
+  if (run.spent > run.limit)
+    throw new Error("nested unions with too many combinations of branches to try");
+};
+var keepOnce = (key, v, node, run, trials, kept) => {
+  let home;
+  for (let k = kept;k; k = k.outer)
+    if (siblingNode(k.rest, key) === node)
+      home = k;
+  const schema = key === null ? { type: "array", items: node } : node;
+  if (!home)
+    return filterData(v, schema, run, trials);
+  let done = home.done.get(key);
+  if (!done) {
+    const own = {};
+    done = { value: filterData(v, schema, run, own), refused: own.refused };
+    home.done.set(key, done);
+  }
+  if (done.refused !== undefined)
+    trials.refused = done.refused;
+  return done.value;
+};
+var siblingNode = (rest, key) => key === null ? rest.items : rest.properties && hasOwn(rest.properties, key) ? rest.properties[key] : rest.additionalProperties;
+function filterData(data, schema, run, trials, kept) {
+  if (data === null || typeof data !== "object")
+    return data;
   if (schema === null || typeof schema !== "object")
     return data;
   if (schema instanceof Prune)
@@ -843,10 +897,12 @@ function filterData(data, schema, fullScan, trials) {
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
     const { anyOf, oneOf, ...siblings } = schema;
     const rest = Object.keys(siblings).length ? siblings : null;
-    if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials);
-    }
-    return filterAnyOf(data, anyOf, rest, fullScan, trials);
+    if (schema[MERGED])
+      run.merged++;
+    const value = Array.isArray(oneOf) ? filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf, [MERGED]: true } : rest, run, trials, kept) : filterAnyOf(data, anyOf, rest, run, trials, kept);
+    if (schema[MERGED])
+      run.merged--;
+    return value;
   }
   const t = schema.type;
   const asObject = (t === "object" || !t && objectKeywordsPresent(schema)) && typeof data === "object" && !Array.isArray(data);
@@ -860,7 +916,9 @@ function filterData(data, schema, fullScan, trials) {
     if (schema.properties) {
       for (const key of Object.keys(schema.properties)) {
         if (hasOwn(data, key)) {
-          setKey(result, key, filterData(data[key], schema.properties[key], fullScan, trials));
+          const node = schema.properties[key];
+          const v = data[key];
+          setKey(result, key, kept ? keepOnce(key, v, node, run, trials, kept) : filterData(v, node, run, trials));
         }
       }
     }
@@ -868,20 +926,19 @@ function filterData(data, schema, fullScan, trials) {
       for (const key of Object.keys(data)) {
         if (schema.properties && hasOwn(schema.properties, key))
           continue;
-        setKey(result, key, filterData(data[key], apSchema, fullScan, trials));
+        const v = data[key];
+        setKey(result, key, kept ? keepOnce(key, v, apSchema, run, trials, kept) : filterData(v, apSchema, run, trials));
       }
     }
     return result;
   }
   if (asArray) {
-    if (schema.items) {
-      if (Array.isArray(schema.items)) {
-        return data.slice(0, schema.items.length).map((item, i) => filterData(item, schema.items[i], fullScan, trials));
-      } else {
-        return mapItems(data, (item) => filterData(item, schema.items, fullScan, trials));
-      }
-    }
-    return data;
+    const { items } = schema;
+    if (!items)
+      return data;
+    if (kept)
+      return keepOnce(null, data, items, run, trials, kept);
+    return Array.isArray(items) ? data.slice(0, items.length).map((item, i) => filterData(item, items[i], run, trials)) : mapItems(data, (item) => filterData(item, items, run, trials));
   }
   return data;
 }
@@ -922,7 +979,7 @@ function stripSchema(rest, branch) {
   const hasUnion = (x) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf);
   if (hasUnion(rest) && hasUnion(branch))
     return new Prune([rest, branch]);
-  const out = { ...rest, ...branch };
+  const out = { ...rest, ...branch, [MERGED]: true };
   if (rest.properties || branch.properties) {
     const props = { ...rest.properties, ...branch.properties };
     if (rest.properties && branch.properties) {
@@ -962,11 +1019,14 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
     return false;
   }
 };
-function filterAnyOf(data, branches, rest, fullScan, trials) {
+function filterAnyOf(data, branches, rest, run, trials, outer) {
+  const kept = rest === null ? undefined : { rest, done: new Map, outer };
   for (const sub of branches) {
     const trial = {};
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
-    if (!fitsBoth(candidate, rest, sub, fullScan, trial))
+    const strip = stripSchema(rest, sub);
+    const candidate = filterData(data, strip, run, trial, kept);
+    spend(run, candidate, strip);
+    if (!fitsBoth(candidate, rest, sub, run.fullScan, trial))
       continue;
     if (trial.refused !== undefined)
       trials.refused = trial.refused;
@@ -974,11 +1034,12 @@ function filterAnyOf(data, branches, rest, fullScan, trials) {
   }
   return pruneForbidden(data, rest);
 }
-function filterOneOf(data, branches, rest, fullScan, trials) {
+function filterOneOf(data, branches, rest, run, trials, outer) {
+  const kept = rest === null ? undefined : { rest, done: new Map, outer };
   const origMatches = [];
   const unstripped = {};
   for (const sub of branches) {
-    if (fitsBoth(data, rest, sub, fullScan, unstripped))
+    if (fitsBoth(data, rest, sub, run.fullScan, unstripped))
       origMatches.push(sub);
     if (origMatches.length > 1)
       break;
@@ -986,7 +1047,7 @@ function filterOneOf(data, branches, rest, fullScan, trials) {
   if (unstripped.refused !== undefined)
     origMatches.length = 0;
   if (origMatches.length === 1)
-    return filterData(data, stripSchema(rest, origMatches[0]), fullScan, trials);
+    return filterData(data, stripSchema(rest, origMatches[0]), run, trials, kept);
   if (origMatches.length > 1)
     return data;
   const size = (x) => {
@@ -1003,8 +1064,10 @@ function filterOneOf(data, branches, rest, fullScan, trials) {
   let tie = false;
   for (const sub of branches) {
     const trial = {};
-    const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial);
-    if (!fitsBoth(candidate, rest, sub, fullScan, trial))
+    const strip = stripSchema(rest, sub);
+    const candidate = filterData(data, strip, run, trial, kept);
+    spend(run, candidate, strip);
+    if (!fitsBoth(candidate, rest, sub, run.fullScan, trial))
       continue;
     if (trial.refused !== undefined) {
       trials.refused = trial.refused;
