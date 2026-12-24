@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **`AGENTS.md`** — points to shared engineering practices at [tosijs-coding-practices](https://github.com/tonioloewald/tosijs-coding-practices) (checked out beside this repo at `../tosijs-coding-practices` when available). Those are the cross-project defaults; this repo's docs win on conflict. The practices docs are living documents — suggest improvements, don't rewrite unprompted.
 - **`DECISIONS.md`** — design records and decided-against notes (with reconsider-if triggers). Read before re-opening a settled question.
-- **Open work lives on the Virta board** (https://virta.tosijs.net/host/#?virta.scope=tosijs-schema), not in `TODO.md` (a prose pointer — never add list items to it, they'd re-import as tasks). `virta brief` / `virta ls` / `virta show #n` (the `virta` skill documents the CLI; no MCP server is registered). `UPSTREAM.md` mirrors filings on other repos. tjs-lang and tosijs are on the board (file there: `virta create … --project tjs-lang`); never file a board task for a repo not on the board, it enrolls it. Check `virta projects` first.
+- **Open work lives on the Virta board** (https://virta.tosijs.net/host/#?virta.scope=tosijs-schema), not in `TODO.md` (a prose pointer — never add list items to it, they'd re-import as tasks). `virta brief` / `virta ls` / `virta show #n` (the `virta` skill documents the CLI; no MCP server is registered). `UPSTREAM.md` mirrors filings on other repos. tjs-lang and tosijs are on the board (file there: `virta create … --project tjs-lang`); never file a board task for a repo not on the board, it enrolls it. Check `virta projects` first. Name a virta card to a person as `[#n](https://virta.tosijs.net/?n)`; commit subjects keep `(board #n)`.
 - **`CONTEXT.md`** — the detailed architecture/usage doc for this library, maintained by hand and bundled (with generated `examples.md`) into `dist/context.md` for consumers via `make-context.ts`. Keep it in sync with behavioral changes.
 
 Not applicable: Rollout #2556 (Prettier never touches markdown) — this repo has no Prettier (no config, no dependency, no script), so there is no config for the markdown `requirePragma` override to live in.
@@ -26,6 +26,8 @@ bun bench.ts                    # benchmarks vs Zod/TypeBox
 bun examples.ts > examples.md   # regenerate examples doc
 bun run pack                    # full pipeline: tests + typecheck + bench + examples + build to dist/
 ```
+
+**A pre-commit hook** (`.githooks/pre-commit`, installed by `bun install`) runs `bun test` and the type-check before every commit. `--no-verify` is never the fix: fix what fails.
 
 **Do not run `src/inference.types.ts` with Bun.** It is a type-level test file full of intentional `@ts-expect-error` cases, exercised only by `tsc --noEmit`.
 
