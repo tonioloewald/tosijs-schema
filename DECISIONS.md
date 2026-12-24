@@ -221,16 +221,17 @@ refuse `null` for every such node, which a `type` already does by name.
 also has `const`, `enum`, `anyOf` or `oneOf` (filed). Reconsider if a consumer
 is bitten by it.
 
-`filter` gives up after a counted amount of work on merged unions (1.17.0,
-2026-12-24, board #5826). Where siblings and branches declare the same key, each
-path through the branches is a different schema, and picking the first that fits
-means trying them. An `Error` is within `filter`'s contract; a hang is not. The
-count covers the whole call, because a limit per value let a list of 100 rows
-run for a minute, and grows with the data, because a fixed one refuses large
-ordinary input. It isn't an option until someone needs one. What was tried
-first: remembering every union's answer by place in the data (3d31313). It was
-fast, and ran out of memory on an ordinary 20-kind union, because it kept what
-losing branches made. Hold only what another branch will ask for.
+`filter` has no work limit, and can still be slow on a hostile schema (2026-12-24,
+board #5826). Two fixes were built and blocked in review. Remembering every
+union's answer by place in the data (3d31313) ran out of memory on an ordinary
+20-kind union, because it kept what losing branches made. A limit on counted
+work (5696735, `reviews/1.17.0-nested-unions.md`) missed unions one step inside
+a merged key, took up to a minute counting data the schema never looks at, and
+refused ordinary lists of a few thousand rows. What shipped is only the safe
+part: hold what the siblings alone declare, while the branches are tried. A
+limit has to tell width repeated per row, which is linear, from work that
+multiplies with depth, and must not read data the schema leaves open. Reopen it
+with a generated test of nesting shapes, including one step in, written first.
 
 A sparse array's keys are listed only when that is cheaper than counting
 (2026-12-24, board #5834). Two drafts of 1.16.1 listed them at the first hole,

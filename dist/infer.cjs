@@ -159,15 +159,23 @@ function withNull(schema, hasNull) {
 }
 function unifyObjects(objs, opts, path) {
   const keys = uniqSorted(objs.flatMap((o) => Object.keys(o)));
-  const properties = {};
+  const properties = [];
   const required = [];
   for (const k of keys) {
     const present = objs.filter((o) => Object.prototype.hasOwnProperty.call(o, k));
-    properties[k] = unify(present.map((o) => o[k]), opts, path ? `${path}.${k}` : k);
+    properties.push([
+      k,
+      unify(present.map((o) => o[k]), opts, path ? `${path}.${k}` : k)
+    ]);
     if (present.length === objs.length)
       required.push(k);
   }
-  return { type: "object", properties, required, additionalProperties: true };
+  return {
+    type: "object",
+    properties: Object.fromEntries(properties),
+    required,
+    additionalProperties: true
+  };
 }
 function unifyArrayValues(arrays, opts, path) {
   const total = arrays.reduce((n, a) => n + a.length, 0);

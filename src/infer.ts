@@ -140,22 +140,31 @@ function unifyObjects(
   // union of keys, sorted so output is deterministic regardless of the
   // per-row key order the sample happened to have
   const keys = uniqSorted(objs.flatMap((o) => Object.keys(o)))
-  const properties: Record<string, JSONSchema> = {}
+  const properties: [string, JSONSchema][] = []
   const required: string[] = []
   for (const k of keys) {
     const present = objs.filter((o) =>
       Object.prototype.hasOwnProperty.call(o, k)
     )
-    properties[k] = unify(
-      present.map((o) => o[k]),
-      opts,
-      path ? `${path}.${k}` : k
-    )
+    properties.push([
+      k,
+      unify(
+        present.map((o) => o[k]),
+        opts,
+        path ? `${path}.${k}` : k
+      ),
+    ])
     if (present.length === objs.length) required.push(k) // in every element
   }
   // OPEN by default: an inferred schema describes a sample, not a contract —
   // closing it would make filter() strip fields that happened not to appear
-  return { type: 'object', properties, required, additionalProperties: true }
+  return {
+    type: 'object',
+    // not by assignment, which would lose a key named '__proto__'
+    properties: Object.fromEntries(properties),
+    required,
+    additionalProperties: true,
+  }
 }
 
 function unifyArrayValues(

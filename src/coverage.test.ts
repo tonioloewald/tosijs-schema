@@ -1538,11 +1538,6 @@ describe('filter on nested unions', () => {
     expect(performance.now() - start).toBeLessThan(ms)
     return out
   }
-  const tooMany = (out: any) => {
-    expect(out).toBeInstanceOf(Error)
-    expect(out.message).toContain('too many combinations of branches')
-  }
-
   test('a key the branches leave to the siblings is filtered once, however deep', () => {
     for (const union of ['anyOf', 'oneOf']) {
       const object = nested(60, (p) => ({
@@ -1590,73 +1585,37 @@ describe('filter on nested unions', () => {
     expect(got(3)).toEqual({ kind: 3, p: { a: 1, c: 1 }, q: { a: 1 } })
   })
 
-  test('where siblings and branches declare the same key, it stops with an Error', () => {
-    const chain = (d: number, key: string): any => (d ? { properties: { p: chain(d - 1, key), [key]: {} } } : {})
-    const both = (d: number): any =>
-      d
-        ? { type: 'object', properties: { p: both(d - 1) }, anyOf: [{ ...chain(d, 'x'), required: ['x'] }, chain(d, 'y')] }
-        : { type: 'object', properties: { z: {} } }
-    expect(quick(() => filter(nest(10), both(10)))).toEqual(kept(10))
-    tooMany(quick(() => filter(nest(30), both(30), { skipValidation: true })))
-  }, LONG)
-
-  // each of these once ran on for minutes
-  const beside: [string, (inner: any) => any][] = [
-    ['oneOf beside anyOf', (n) => ({ oneOf: [{ required: ['x'] }, { required: ['y'] }], anyOf: [n] })],
-    ['branches that are only `true`', (n) => ({ oneOf: [true, null, true], anyOf: [n] })],
-  ]
-  const strict = { type: 'object', properties: { y: {} }, additionalProperties: false }
-  const row = { y: 1, junk: 1 }
-  for (const [name, level] of beside) {
-    test(`two unions on one node: ${name}`, () => {
-      tooMany(quick(() => filter(row, nested(30, level, strict))))
-    }, LONG)
-  }
-
-  test('the limit covers the whole call, not each row', () => {
-    const items = nested(12, beside[0]![1], strict) // one row is well within it
-    expect(filter([row], { type: 'array', items })).toEqual([{ y: 1 }])
-    tooMany(quick(() => filter(Array.from({ length: 5_000 }, () => ({ ...row })), { type: 'array', items })))
-  }, LONG)
-
-  test('an array that only claims to be long earns no extra work', () => {
-    const claims: any = { a: [], b: row }
-    claims.a.length = 4294967295
-    const b = nested(30, beside[0]![1], strict)
-    tooMany(quick(() => filter(claims, { type: 'object', properties: { a: {}, b } })))
-  }, LONG)
-
-  test('the limit grows with the data, so a long list of ordinary rows is never refused', () => {
-    const kinds = Array.from({ length: 30 }, (_, k) => ({
+  // The first fix counted work by walking the data, open fields included, and
+  // gave up past a limit. These took a millisecond before it and up to a minute
+  // with it, or were refused.
+  const byKind = (kinds: number, inner: any = {}) => ({
+    type: 'object',
+    properties: { kind: {}, body: { type: 'object', properties: { id: {}, open: {}, ...inner }, anyOf: [{ required: ['no'] }, { required: ['id'] }] } },
+    anyOf: Array.from({ length: kinds }, (_, k) => ({
       type: 'object', required: ['kind'],
-      properties: { kind: { const: k }, body: { properties: { [`f${k}`]: {}, id: {} } } },
-    }))
-    const schema = {
-      type: 'array',
-      items: {
-        type: 'object', anyOf: kinds,
-        properties: { kind: {}, body: { type: 'object', properties: { id: {} }, anyOf: [{ required: ['no'] }, { required: ['id'] }] } },
-      },
+      properties: { kind: { const: k }, body: { type: 'object', properties: { [`f${k}`]: {} } } },
+    })),
+  })
+  test('what sits in an open field costs nothing and comes back as it is', () => {
+    const loop: any = { a: 1 }
+    loop.self = loop
+    const claims: any[] = []
+    claims.length = 4294967295
+    const trap = { get boom() { throw new Error('read') } }
+    for (const open of [new Uint8Array(8_000_000), loop, claims, trap, Array.from({ length: 300_000 }, () => 1)]) {
+      const out = quick(() => filter({ kind: 119, body: { id: 1, open, f119: 1, junk: 1 } }, byKind(120)))
+      expect(Object.keys(out.body)).toEqual(['id', 'open', 'f119'])
+      expect(out.body.open).toBe(open)
     }
-    const rows = Array.from({ length: 20_000 }, () => ({ kind: 29, body: { id: 1, f29: 1, junk: 1 } }))
-    const out = filter(rows, schema)
-    expect(out.length).toBe(20_000)
-    expect(out[19_999]).toEqual({ kind: 29, body: { id: 1, f29: 1 } })
-  }, LONG)
+  })
 
-  test('ordinary unions are never counted, before or after a counted one', () => {
-    const kinds = Array.from({ length: 300 }, (_, k) => ({ type: 'object', properties: { kind: { const: k } }, required: ['kind'] }))
-    const schema = {
-      type: 'object',
-      properties: {
-        first: { oneOf: [{ required: ['x'] }, { required: ['y'] }], anyOf: [{ ...strict, oneOf: [{ required: ['y'] }] }] },
-        rows: { type: 'array', items: { anyOf: kinds } },
-      },
-    }
-    const rows = Array.from({ length: 6_000 }, () => ({ kind: 299, junk: 1 }))
-    const out = filter({ first: { y: 1, junk: 1 }, rows }, schema)
-    expect(out.first).toEqual({ y: 1 })
-    expect(out.rows[5_999]).toEqual({ kind: 299 })
+  test('a long list of rows under many kinds is answered, not refused', () => {
+    const shared = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`s${i}`, { type: 'number' }]))
+    const values = Object.fromEntries(Object.keys(shared).map((k) => [k, 1]))
+    const rows = Array.from({ length: 3_000 }, () => ({ kind: 59, body: { id: 1, f59: 1, ...values, junk: 1 } }))
+    const out = filter(rows, { type: 'array', items: byKind(60, shared) })
+    expect(out.length).toBe(3_000)
+    expect(out[2_999]).toEqual({ kind: 59, body: { id: 1, f59: 1, ...values } })
   }, LONG)
 
   test('an answer nothing judged is still reported when a later branch reuses it', () => {

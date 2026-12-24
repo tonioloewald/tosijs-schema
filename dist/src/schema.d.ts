@@ -308,8 +308,7 @@ export interface FilterOptions {
 /**
  * Strip what the schema doesn't allow, then validate the result: the stripped
  * data, or an `Error`. The validation checks every item, as `validate` does;
- * `{ strict: false }` samples large collections instead. Unions nested so that
- * millions of combinations would have to be tried are an `Error` too.
+ * `{ strict: false }` samples large collections instead.
  */
 export declare function filter(data: any, builderOrSchema: Base<any> | Record<string, any> | boolean, opts?: FilterOptions | ErrorHandler): any;
 export declare function diff(a: any, b: any): any;

@@ -2,19 +2,6 @@
 
 What to change when you move to each release that broke something, newest first. The [CHANGELOG](./CHANGELOG.md) has the full list of changes, and the [README](./README.md#versioning--stability) says what this project counts as breaking.
 
-## To 1.17.0 (from 1.16.x) — `filter` gives up on runaway nested unions
-
-You almost certainly have nothing to do.
-
-| Case | ≤ 1.16.1 | 1.17.0 |
-| --- | --- | --- |
-| `filter` with unions inside unions, where the siblings and the branches of each declare the same key (or `oneOf` and `anyOf` share a node), many levels deep | the right answer, in time that multiplies with each level: about 0.25 s at 17 levels, half an hour at 30 | an **`Error`**: `nested unions with too many combinations of branches to try` |
-| any other nested unions | the same multiplying time | the right answer, quickly |
-
-`filter` always returned data or an `Error`, so code that checks for the `Error` needs no change. `validate` is not affected.
-
-**If you see it:** the schema is asking for millions of combinations. Say which branch applies in one place: put the shared key either beside the union or in its branches, not both.
-
 ## To 1.16.0 (from 1.15.x) — `validate` and `filter` check every item by default
 
 Until now an array or dictionary of 194 or more items was *sampled* unless you passed `{ strict: true }`, so one bad item in a long list usually passed. Now everything is checked unless you ask for a sample. `agentContract` always worked this way.

@@ -220,6 +220,15 @@ describe('inferSchema — structure and requirements', () => {
     expect(loose.properties.c.enum).toBeUndefined() // 3 distinct > maxDistinct 2
   })
 
+  test("a key named '__proto__' is described like any other", () => {
+    const sample = JSON.parse('{"__proto__":{"x":1},"a":1}')
+    const schema: any = inferSchema(sample)
+    expect(Object.keys(schema.properties)).toEqual(['__proto__', 'a'])
+    expect(Object.getPrototypeOf(schema.properties)).toBe(Object.prototype)
+    expect(validate(sample, schema)).toBe(true)
+    expect(validate(JSON.parse('{"__proto__":{"x":"wrong"},"a":1}'), schema)).toBe(false)
+  })
+
   test('integer vs number distinction is preserved and unified', () => {
     expect((inferSchema([1, 2, 3]) as any).items).toEqual({ type: 'integer' })
     expect((inferSchema([1, 2.5]) as any).items.type).toEqual(['integer', 'number'])

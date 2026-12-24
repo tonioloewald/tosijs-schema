@@ -5,43 +5,33 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.17.0] — 2026-12-24
+## [1.16.2] — 2026-12-24
 
-A small schema could hang `filter`. It never let bad data through. Breaking on
-paper, for almost nobody: see the first item.
-
-### Changed
-
-- **BREAKING: `filter` returns an `Error` where nested unions need millions of
-  combinations of branches** (board #5826). This happens where a union's
-  siblings *and* its branches declare the same key, or `oneOf` and `anyOf` share
-  a node, many levels deep. Each combination is then a schema of its own, so
-  there is nothing to reuse.
-  - Before → after: the right answer after 0.25 s at 17 levels, doubling with
-    each level → `nested unions with too many combinations of branches to try`,
-    within about a second.
-  - The allowance grows with the size of the data and covers the whole call.
-    Unions that aren't nested this way are never counted.
-  - Migration: none for code that checks for `filter`'s `Error`. To simplify
-    such a schema, declare the shared key beside the union or in its branches,
-    not both.
+`filter` is much faster on some nested unions. Nothing to migrate: every answer
+is the same.
 
 ### Fixed
 
-- **`filter` no longer takes exponential time on other nested unions** (board
-  #5826). Affected: 1.13.0–1.16.1. A key that only the union's siblings declare
-  was filtered again for every branch, at every level: 2 KB of schema nested 24
-  deep took about 7 seconds. It now takes about a millisecond, with the same
-  answer.
+- **`filter` filters what a union's branches share once, not once per branch**
+  (board #5826). Affected: 1.13.0–1.16.1. A key declared only beside the union
+  was filtered again for every branch, and with another union in there, again at
+  every level: 2 KB of schema nested 24 deep took 7 to 20 seconds, and now takes
+  a few milliseconds. Ordinary data gains too: 400,000 rows beside a 40-branch
+  union went from 5.1 s to 0.2 s, in about a third of the memory.
+  - **Not fixed:** a key that the siblings *and* the branches both declare is
+    still filtered per branch, and so is a node with both `oneOf` and `anyOf`.
+    Nested many levels deep, those still take time that multiplies with each
+    level, as before. Don't give `filter` a schema you don't trust. `validate`
+    was never affected.
 - `filter` no longer tries union branches on a string, number or other primitive
-  before validating it, since there is nothing to strip. An array of them under
-  an `anyOf` takes about half the time.
-- `validate` was never affected.
+  before validating it, since there is nothing to strip.
+- `inferSchema` describes a key named `__proto__` like any other. It used to
+  leave it out of `properties`, so the schema accepted anything there.
 
 ### Size
 
-The whole bundle is 11709 B gzipped (+522 B), and `filter` alone is 6577 B
-(+554 B). Imports without `filter` are up by 18 B or less.
+The whole bundle is 11412 B gzipped (+225 B), and `filter` alone is
+6241 B (+218 B).
 
 ## [1.16.1] — 2026-12-24
 
