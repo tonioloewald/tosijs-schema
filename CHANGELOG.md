@@ -5,33 +5,31 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.16.3] — 2026-12-28
+## [1.16.3] — 2026-12-29
 
-Objects whose keys are numbers are quick again on Node. Every answer is the
-same. **On 1.16.2 with Node, upgrade:** ordinary ids can trigger the first one.
+Fixes a slowdown that 1.16.2 introduced on Node. Every answer is the same. **On
+1.16.2 with Node, upgrade:** ordinary ids can trigger it.
 
 ### Fixed
 
-Both reported by tjs-lang (board #6051). Bun was never affected.
-
 - **`filter` took quadratic time on a dictionary beside a union when its keys
-  were multiples of 65,536.** New in 1.16.2, which kept answers in a `Map`, and
-  Node's `Map` is slow for such names: 32,000 ids took 3.9 s, and now take 47 ms.
-- **A message could hold a Node thread with number keys chosen to collide.**
-  Listing them natively is quadratic: 32,000 took `validate` 0.8 s to refuse. An
-  object with `additionalProperties: false` (the builder's default), and one
-  over its `maxProperties`, is now refused in about 6 ms. Every earlier release
-  is affected.
-  - Where such an object has both a visible and a hidden (non-enumerable) key it
-    shouldn't, the error now names the visible one.
-  - **Not fixed:** a dictionary with no `maxProperties` still takes 0.7 s for
-    32,000 such keys, because a hidden property can only be found that way. Put
-    `maxProperties` on a dictionary that strangers can fill.
+  were multiples of 65,536** (board #6051, reported by tjs-lang). 1.16.2 kept
+  answers in a `Map`, and Node's `Map` is slow for such names: 32,000 ids took
+  4 s, and now take 60 ms. Bun was never affected.
+
+### Known
+
+- **Number keys chosen to collide can hold a Node thread** (same report; since
+  1.11.0, Node only). Listing them natively is quadratic: a message of 32,000,
+  about 400 KB, takes `validate` 0.8 s, and one twice the size four times that,
+  even when the schema refuses it. Limit the size of messages from strangers
+  before you parse them. The cure we tried slowed ordinary objects with number
+  keys by half, so this waits for the work budget (board #6055).
 
 ### Size
 
-The whole bundle is 11463 B gzipped (+64 B), and `validate` alone is
-4754 B (+74 B).
+Unchanged: the whole bundle is 11398 B gzipped (−1 B), `filter` alone is 6242 B
+(+12 B).
 
 ## [1.16.2] — 2026-12-24
 

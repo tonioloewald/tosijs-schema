@@ -378,14 +378,6 @@ var s = new Proxy(methods, {
   }
 });
 var ownKeys = (o) => Object.getOwnPropertyNames(o);
-var hasNumberKeys = (o) => {
-  for (const k in o) {
-    const c = k.charCodeAt(0);
-    return c > 47 && c < 58;
-  }
-  return false;
-};
-var hasMoreKeys = (o, max) => hasNumberKeys(o) && Object.keys(o).length > max || ownKeys(o).length > max;
 var UNREADABLE = Symbol("unreadable");
 var readProp = (o, k) => {
   try {
@@ -436,7 +428,7 @@ var capRefusal = (v, s) => {
     return v.length > s.maxLength ? "Len > max" : undefined;
   if (Array.isArray(v))
     return v.length > s.maxItems ? "Array too long" : undefined;
-  if (typeof v === "object" && s.maxProperties !== undefined && hasMoreKeys(v, s.maxProperties)) {
+  if (typeof v === "object" && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
     return "Too many props";
   }
 };
@@ -684,9 +676,10 @@ function validateResolved(val, schema, opts, sharedScope) {
       const min = s.minProperties;
       const max = s.maxProperties;
       if (min !== undefined || max !== undefined) {
-        if (max !== undefined && hasMoreKeys(v, max))
+        const c = ownKeys(v).length;
+        if (max !== undefined && c > max)
           return err("Too many props");
-        if (min !== undefined && ownKeys(v).length < min)
+        if (min !== undefined && c < min)
           return err("Too few props");
       }
       if (s.required) {
@@ -695,12 +688,6 @@ function validateResolved(val, schema, opts, sharedScope) {
             return err(`Missing ${k}`);
       }
       if (s.additionalProperties === false) {
-        if (hasNumberKeys(v)) {
-          for (const k of Object.keys(v)) {
-            if (!s.properties || !hasOwn(s.properties, k))
-              return err(`Unexpected ${k}`);
-          }
-        }
         for (const k of ownKeys(v)) {
           if (s.properties && hasOwn(s.properties, k))
             continue;

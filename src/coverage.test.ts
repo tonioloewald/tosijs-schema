@@ -1888,3 +1888,47 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
     }
   })
 })
+
+// Any quicker way of listing keys has to keep all of these (board #6055)
+describe('listing the keys of a live object', () => {
+  test('a hidden property is refused and counted', () => {
+    const hidden = (o: object) => Object.defineProperty(o, 'secret', { value: 1, enumerable: false })
+    const strict = { type: 'object', additionalProperties: false, properties: { 1: {} } }
+    const said: string[] = []
+    expect(validate(hidden({ 1: 1 }), strict, (path, msg) => said.push(`${path}: ${msg}`))).toBe(false)
+    expect(said).toEqual(['root: Unexpected secret'])
+    expect(validate({ 1: 1 }, strict)).toBe(true)
+    expect(validate({ 1: 1, 2: 1 }, strict)).toBe(false)
+    expect(validate(hidden({ 1: 1, 2: 1 }), { type: 'object', maxProperties: 2 })).toBe(false)
+    expect(validate({ 1: 1, 2: 1 }, { type: 'object', maxProperties: 2 })).toBe(true)
+    expect(validate(hidden({ 1: 1 }), { type: 'object', minProperties: 2 })).toBe(true)
+    expect(validate(hidden({ 1: 1 }), { ...strict, minProperties: 1, maxProperties: 2 })).toBe(false)
+    // a dictionary judges the hidden value too, whether or not a cap listed it
+    const dictionary = { type: 'object', additionalProperties: { type: 'string' } }
+    expect(validate(hidden({ 1: 'a' }), dictionary)).toBe(false)
+    expect(validate(hidden({ 1: 'a' }), { ...dictionary, maxProperties: 5 })).toBe(false)
+  })
+
+  test('a key that a getter adds while it is read is still judged', () => {
+    const sly = () => {
+      const o: any = { get a() { o.late = 1; return 1 } }
+      return o
+    }
+    const S = { type: 'object', properties: { a: {} }, additionalProperties: { type: 'string' } }
+    expect(validate(sly(), S)).toBe(false)
+    expect(validate(sly(), { ...S, maxProperties: 5, minProperties: 1 })).toBe(false)
+  })
+
+  test("a Proxy that won't list its keys the quick way is judged as before", () => {
+    const no = () => { throw new Error('no') }
+    const strict = { type: 'object', additionalProperties: false, properties: { a: {}, 1: {} } }
+    for (const data of [{ a: 1 }, { 1: 1 }]) {
+      expect(validate(new Proxy(data, { getPrototypeOf: no }), strict)).toBe(true)
+      expect(validate(new Proxy(data, { getPrototypeOf: no }), { ...strict, properties: {} })).toBe(false)
+      for (const cap of [{ maxProperties: 5 }, { minProperties: 1 }, { maxProperties: 5, anyOf: [{}] }]) {
+        expect(validate(new Proxy(data, { getOwnPropertyDescriptor: no }), { type: 'object', ...cap })).toBe(true)
+      }
+      expect(validate(new Proxy(data, { getOwnPropertyDescriptor: no }), { type: 'object', maxProperties: 0 })).toBe(false)
+    }
+  })
+})

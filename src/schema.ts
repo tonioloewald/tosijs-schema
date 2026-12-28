@@ -604,23 +604,6 @@ export const s = new Proxy(methods, {
 const ownKeys = (o: any): string[] => Object.getOwnPropertyNames(o)
 
 /**
- * Does `o` have keys that are numbers? On Node, `ownKeys` takes quadratic time
- * over ones a sender chose to collide (0.6 s for 32,000 of them), where
- * `Object.keys` doesn't. So where an object can be refused on its enumerable
- * keys alone, ask those first. Only for number keys, which are always listed
- * first: listing twice would slow every object by a quarter.
- */
-const hasNumberKeys = (o: any): boolean => {
-  for (const k in o) {
-    const c = k.charCodeAt(0)
-    return c > 47 && c < 58
-  }
-  return false
-}
-const hasMoreKeys = (o: any, max: number): boolean =>
-  (hasNumberKeys(o) && Object.keys(o).length > max) || ownKeys(o).length > max
-
-/**
  * Read a property without letting USER CODE escape as an exception.
  *
  * `validate` is documented in three shipped files as never throwing, and a
@@ -739,7 +722,7 @@ const capRefusal = (v: any, s: any): string | undefined => {
   }
   if (typeof v === 'string') return v.length > s.maxLength ? 'Len > max' : undefined
   if (Array.isArray(v)) return v.length > s.maxItems ? 'Array too long' : undefined
-  if (typeof v === 'object' && s.maxProperties !== undefined && hasMoreKeys(v, s.maxProperties)) {
+  if (typeof v === 'object' && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
     return 'Too many props'
   }
 }
@@ -1113,11 +1096,15 @@ export function validateResolved(
       const min = s.minProperties
       const max = s.maxProperties
       if (min !== undefined || max !== undefined) {
-        // Native listings, then arithmetic: O(N) where 1.9.0 was
-        // O(min(N, max+1)), accepted because correctness needs the
-        // non-enumerable keys.
-        if (max !== undefined && hasMoreKeys(v, max)) return err('Too many props')
-        if (min !== undefined && ownKeys(v).length < min) return err('Too few props')
+        // One native enumeration, then arithmetic. The old code short-circuited
+        // at max+1 without materializing, which `getOwnPropertyNames` cannot do
+        // — so this is O(N) where it was O(min(N, max+1)). That is a real (and
+        // documented) complexity change, accepted because correctness needs the
+        // non-enumerable keys and the native call is far cheaper per key than
+        // the `for..in` + `hasOwnProperty` loop it replaced.
+        const c = ownKeys(v).length
+        if (max !== undefined && c > max) return err('Too many props')
+        if (min !== undefined && c < min) return err('Too few props')
       }
 
       if (s.required) {
@@ -1125,11 +1112,6 @@ export function validateResolved(
       }
 
       if (s.additionalProperties === false) {
-        if (hasNumberKeys(v)) {
-          for (const k of Object.keys(v)) {
-            if (!s.properties || !hasOwn(s.properties, k)) return err(`Unexpected ${k}`)
-          }
-        }
         for (const k of ownKeys(v)) {
           if (s.properties && hasOwn(s.properties, k)) continue
           return err(`Unexpected ${k}`)
