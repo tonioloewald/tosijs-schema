@@ -378,6 +378,14 @@ var s = new Proxy(methods, {
   }
 });
 var ownKeys = (o) => Object.getOwnPropertyNames(o);
+var hasNumberKeys = (o) => {
+  for (const k in o) {
+    const c = k.charCodeAt(0);
+    return c > 47 && c < 58;
+  }
+  return false;
+};
+var hasMoreKeys = (o, max) => hasNumberKeys(o) && Object.keys(o).length > max || ownKeys(o).length > max;
 var UNREADABLE = Symbol("unreadable");
 var readProp = (o, k) => {
   try {
@@ -428,7 +436,7 @@ var capRefusal = (v, s) => {
     return v.length > s.maxLength ? "Len > max" : undefined;
   if (Array.isArray(v))
     return v.length > s.maxItems ? "Array too long" : undefined;
-  if (typeof v === "object" && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
+  if (typeof v === "object" && s.maxProperties !== undefined && hasMoreKeys(v, s.maxProperties)) {
     return "Too many props";
   }
 };
@@ -676,10 +684,9 @@ function validateResolved(val, schema, opts, sharedScope) {
       const min = s.minProperties;
       const max = s.maxProperties;
       if (min !== undefined || max !== undefined) {
-        const c = ownKeys(v).length;
-        if (max !== undefined && c > max)
+        if (max !== undefined && hasMoreKeys(v, max))
           return err("Too many props");
-        if (min !== undefined && c < min)
+        if (min !== undefined && ownKeys(v).length < min)
           return err("Too few props");
       }
       if (s.required) {
@@ -688,6 +695,12 @@ function validateResolved(val, schema, opts, sharedScope) {
             return err(`Missing ${k}`);
       }
       if (s.additionalProperties === false) {
+        if (hasNumberKeys(v)) {
+          for (const k of Object.keys(v)) {
+            if (!s.properties || !hasOwn(s.properties, k))
+              return err(`Unexpected ${k}`);
+          }
+        }
         for (const k of ownKeys(v)) {
           if (s.properties && hasOwn(s.properties, k))
             continue;
@@ -840,11 +853,12 @@ var keepOnce = (key, v, node, fullScan, trials, kept) => {
   const schema = key === null ? { type: "array", items: node } : node;
   if (!home)
     return filterData(v, schema, fullScan, trials);
-  let done = home.done.get(key);
+  const name = String(key);
+  let done = home.done[name];
   if (!done) {
     const own = {};
     done = { value: filterData(v, schema, fullScan, own), refused: own.refused };
-    home.done.set(key, done);
+    home.done[name] = done;
   }
   if (done.refused !== undefined)
     trials.refused = done.refused;
@@ -981,7 +995,7 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
   }
 };
 function filterAnyOf(data, branches, rest, fullScan, trials, outer = []) {
-  const kept = rest === null ? undefined : [...outer, { rest, done: new Map }];
+  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }];
   for (const sub of branches) {
     const trial = {};
     const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, kept);
@@ -994,7 +1008,7 @@ function filterAnyOf(data, branches, rest, fullScan, trials, outer = []) {
   return pruneForbidden(data, rest);
 }
 function filterOneOf(data, branches, rest, fullScan, trials, outer = []) {
-  const kept = rest === null ? undefined : [...outer, { rest, done: new Map }];
+  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }];
   const origMatches = [];
   const unstripped = {};
   for (const sub of branches) {

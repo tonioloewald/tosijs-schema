@@ -604,6 +604,23 @@ export const s = new Proxy(methods, {
 const ownKeys = (o: any): string[] => Object.getOwnPropertyNames(o)
 
 /**
+ * Does `o` have keys that are numbers? On Node, `ownKeys` takes quadratic time
+ * over ones a sender chose to collide (0.6 s for 32,000 of them), where
+ * `Object.keys` doesn't. So where an object can be refused on its enumerable
+ * keys alone, ask those first. Only for number keys, which are always listed
+ * first: listing twice would slow every object by a quarter.
+ */
+const hasNumberKeys = (o: any): boolean => {
+  for (const k in o) {
+    const c = k.charCodeAt(0)
+    return c > 47 && c < 58
+  }
+  return false
+}
+const hasMoreKeys = (o: any, max: number): boolean =>
+  (hasNumberKeys(o) && Object.keys(o).length > max) || ownKeys(o).length > max
+
+/**
  * Read a property without letting USER CODE escape as an exception.
  *
  * `validate` is documented in three shipped files as never throwing, and a
@@ -722,7 +739,7 @@ const capRefusal = (v: any, s: any): string | undefined => {
   }
   if (typeof v === 'string') return v.length > s.maxLength ? 'Len > max' : undefined
   if (Array.isArray(v)) return v.length > s.maxItems ? 'Array too long' : undefined
-  if (typeof v === 'object' && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
+  if (typeof v === 'object' && s.maxProperties !== undefined && hasMoreKeys(v, s.maxProperties)) {
     return 'Too many props'
   }
 }
@@ -1096,15 +1113,11 @@ export function validateResolved(
       const min = s.minProperties
       const max = s.maxProperties
       if (min !== undefined || max !== undefined) {
-        // One native enumeration, then arithmetic. The old code short-circuited
-        // at max+1 without materializing, which `getOwnPropertyNames` cannot do
-        // — so this is O(N) where it was O(min(N, max+1)). That is a real (and
-        // documented) complexity change, accepted because correctness needs the
-        // non-enumerable keys and the native call is far cheaper per key than
-        // the `for..in` + `hasOwnProperty` loop it replaced.
-        const c = ownKeys(v).length
-        if (max !== undefined && c > max) return err('Too many props')
-        if (min !== undefined && c < min) return err('Too few props')
+        // Native listings, then arithmetic: O(N) where 1.9.0 was
+        // O(min(N, max+1)), accepted because correctness needs the
+        // non-enumerable keys.
+        if (max !== undefined && hasMoreKeys(v, max)) return err('Too many props')
+        if (min !== undefined && ownKeys(v).length < min) return err('Too few props')
       }
 
       if (s.required) {
@@ -1112,6 +1125,11 @@ export function validateResolved(
       }
 
       if (s.additionalProperties === false) {
+        if (hasNumberKeys(v)) {
+          for (const k of Object.keys(v)) {
+            if (!s.properties || !hasOwn(s.properties, k)) return err(`Unexpected ${k}`)
+          }
+        }
         for (const k of ownKeys(v)) {
           if (s.properties && hasOwn(s.properties, k)) continue
           return err(`Unexpected ${k}`)
@@ -1312,9 +1330,12 @@ export function filter(
 //
 // A key BOTH declare is merged into a new schema per branch, so it is still
 // filtered per branch, and nesting those still multiplies.
+//
+// `done` is an object with no prototype, not a Map: Node's Map takes quadratic
+// time over some ordinary number-like names, such as multiples of 65,536.
 interface Kept {
   rest: any
-  done: Map<string | null, { value: any; refused?: string }>
+  done: Record<string, { value: any; refused?: string }>
 }
 
 const siblingNode = (rest: any, key: string | null): any =>
@@ -1336,11 +1357,13 @@ const keepOnce = (
   const home = kept.find((k) => siblingNode(k.rest, key) === node)
   const schema = key === null ? { type: 'array', items: node } : node
   if (!home) return filterData(v, schema, fullScan, trials)
-  let done = home.done.get(key)
+  // one place in the data is an array (only ever null) or an object (never)
+  const name = String(key)
+  let done = home.done[name]
   if (!done) {
     const own: PredicateScope = {}
     done = { value: filterData(v, schema, fullScan, own), refused: own.refused }
-    home.done.set(key, done)
+    home.done[name] = done
   }
   if (done.refused !== undefined) trials.refused = done.refused
   return done.value
@@ -1542,7 +1565,7 @@ const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: Pred
 function filterAnyOf(
   data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer: Kept[] = []
 ): any {
-  const kept = rest === null ? undefined : [...outer, { rest, done: new Map() }]
+  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }]
   for (const sub of branches) {
     const trial: PredicateScope = {}
     const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, kept)
@@ -1567,7 +1590,7 @@ function filterAnyOf(
 function filterOneOf(
   data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer: Kept[] = []
 ): any {
-  const kept = rest === null ? undefined : [...outer, { rest, done: new Map() }]
+  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }]
   const origMatches: any[] = []
   const unstripped: PredicateScope = {}
   for (const sub of branches) {

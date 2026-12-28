@@ -68,7 +68,7 @@ String `format` validators (`email`/`uri`/`date-time`/…) plus `ENFORCED_FORMAT
 
 ### Tests
 
-- `src/schema.test.ts`, `src/coverage.test.ts` — validator behavior; `src/any.test.ts` — `s.any`; `src/monad.test.ts` — pipelines; `src/predicate.test.ts` — `$predicate`; `src/contract.test.ts` — `agentContract`, `checkExamples`, `$`-key passthrough; `src/infer.test.ts` — `inferSchema` (incl. the accept-your-own-sample property). `src/crossversion.test.ts` — builders crossing installed copies (the npm 1.11.0 release via the `tosijs-schema-1-11` devDependency alias, and a second module instance of this tree via a query-string import — not `dist/`, which `pack` deletes before testing).
+- `src/schema.test.ts`, `src/coverage.test.ts` — validator behavior; `src/any.test.ts` — `s.any`; `src/monad.test.ts` — pipelines; `src/predicate.test.ts` — `$predicate`; `src/contract.test.ts` — `agentContract`, `checkExamples`, `$`-key passthrough; `src/infer.test.ts` — `inferSchema` (incl. the accept-your-own-sample property). `src/node-keys.test.ts` — timing on a real Node, which Bun can't show. `src/crossversion.test.ts` — builders crossing installed copies (the npm 1.11.0 release via the `tosijs-schema-1-11` devDependency alias, and a second module instance of this tree via a query-string import — not `dist/`, which `pack` deletes before testing).
 - `src/inference.types.ts` — compile-time-only type inference tests (tsc, not bun).
 - High coverage is a marketed feature (schemas are data flowing through tested code) — keep it that way.
 

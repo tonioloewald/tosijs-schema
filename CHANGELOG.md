@@ -5,6 +5,34 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.3] — 2026-12-28
+
+Objects whose keys are numbers are quick again on Node. Every answer is the
+same. **On 1.16.2 with Node, upgrade:** ordinary ids can trigger the first one.
+
+### Fixed
+
+Both reported by tjs-lang (board #6051). Bun was never affected.
+
+- **`filter` took quadratic time on a dictionary beside a union when its keys
+  were multiples of 65,536.** New in 1.16.2, which kept answers in a `Map`, and
+  Node's `Map` is slow for such names: 32,000 ids took 3.9 s, and now take 47 ms.
+- **A message could hold a Node thread with number keys chosen to collide.**
+  Listing them natively is quadratic: 32,000 took `validate` 0.8 s to refuse. An
+  object with `additionalProperties: false` (the builder's default), and one
+  over its `maxProperties`, is now refused in about 6 ms. Every earlier release
+  is affected.
+  - Where such an object has both a visible and a hidden (non-enumerable) key it
+    shouldn't, the error now names the visible one.
+  - **Not fixed:** a dictionary with no `maxProperties` still takes 0.7 s for
+    32,000 such keys, because a hidden property can only be found that way. Put
+    `maxProperties` on a dictionary that strangers can fill.
+
+### Size
+
+The whole bundle is 11463 B gzipped (+64 B), and `validate` alone is
+4754 B (+74 B).
+
 ## [1.16.2] — 2026-12-24
 
 `filter` is much faster on some nested unions. Nothing to migrate: the answers
