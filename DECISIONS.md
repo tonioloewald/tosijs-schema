@@ -241,6 +241,28 @@ ones: a string per item, a `RangeError` in V8 above 16.7M, and a heap crash at
 filled by a sender to force the slow way. Only the speed depends on them, never
 the answer. Measure memory as well as time before changing this.
 
+A budget, not trusted and untrusted modes (owner, 2026-12-29, board #6055).
+There's no point checking what you trust, or trusting what you check. So there
+will be one checker, work is counted as it happens, and running out is a failure.
+Whether callers who set no budget get one is board #6064.
+
+Keys chosen to collide stay slow on Node until that budget exists (2026-12-29,
+board #6051). Asking `Object.keys` before `getOwnPropertyNames` refused them
+quickly, but it slowed ordinary objects with number keys by about half on Node
+and Bun, and small text-keyed ones by up to 8% (commit f092d31, taken out before
+1.16.3 shipped). With a budget, only those who ask for one pay.
+
+What we enforce is an allowlist, `ENFORCED_KEYWORDS`, not a list of what we don't
+(1.5.0). A denylist lets through every typo (`minumum`), every keyword the spec
+adds, and everything nobody thought to list. The drift test proves each member
+with a value it accepts and one it refuses.
+
+`src/coverage.test.ts` holds edge cases found by reading the code (`s.null` vs
+`s.undefined`, `x-tjs-undefined`), because full line coverage says nothing about
+a case nobody wrote a line for. `additionalProperties: false` was documented from
+1.0, enforced only in 1.5.0, and had a passing test that recorded the bug. So
+test what a documented rule refuses, not only what it accepts.
+
 `affectedRoots` returns a fresh copy that callers may mutate (2026-09-14). It is
 documented, and tampering with it can't affect the gate.
 
