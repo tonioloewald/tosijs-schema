@@ -15,16 +15,20 @@ Fixes a slowdown that 1.16.2 introduced on Node. Every answer is the same. **On
 - **`filter` took quadratic time on a dictionary beside a union when its keys
   were multiples of 65,536** (board #6051, reported by tjs-lang). 1.16.2 kept
   answers in a `Map`, and Node's `Map` is slow for such names: 32,000 ids took
-  4 s, and now take 60 ms. Bun was never affected.
+  4 s, and now take 60 ms. Bun was never affected. Other widely spaced ids are
+  a little slower there than on 1.16.2: about 10% for 1,000, 20–30% for 30,000 or
+  more.
 
 ### Known
 
 - **Number keys chosen to collide can hold a Node thread** (same report; since
   1.11.0, Node only). Listing them natively is quadratic: a message of 32,000,
-  about 400 KB, takes `validate` 0.8 s, and one twice the size four times that,
+  about 450 KB, takes `validate` 0.8 s, and one twice the size four times that,
   even when the schema refuses it. Limit the size of messages from strangers
   before you parse them. The cure we tried slowed ordinary objects with number
   keys by half, so this waits for the work budget (board #6055).
+- **`inferSchema` is quadratic over multiples of 65,536 on Node**, as it always
+  was: 1.2 s for a sample object with 32,000 (board #6061).
 
 ### Size
 
