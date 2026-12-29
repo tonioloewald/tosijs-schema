@@ -262,6 +262,10 @@ describe('inferSchema — structure and requirements', () => {
       const half: any = new Array(3_000_000)
       for (let i = 0; i < half.length; i += 2) half[i] = 1
       expect((inferSchema(half) as any).items).toEqual({ type: ['integer', 'null'] })
+      // full, then a long run of holes: a preallocated buffer
+      const grown: any = new Array(2_000_000).fill(1)
+      grown.length = 6_000_000
+      expect((inferSchema(grown) as any).items).toEqual({ type: ['integer', 'null'] })
       expect(listings).toBe(0)
       const empty: any = new Array(3_000_000)
       Object.defineProperty(empty, 2_999_999, { value: 'hidden', enumerable: false })
@@ -270,6 +274,17 @@ describe('inferSchema — structure and requirements', () => {
     } finally {
       Object.getOwnPropertyNames = list
     }
+  })
+
+  test('no item of a nearly empty array is counted twice', () => {
+    // 2 values, each seen once: too few repeats for an enum
+    const long: any = Object.assign(new Array(1_000_000), { 0: 'a', 1: 'b' })
+    expect((inferSchema(long, { enums: true }) as any).items).toEqual({ type: ['null', 'string'] })
+  })
+
+  test("a Proxy that won't list its keys is counted through", () => {
+    const list = new Proxy(new Array(5000), { ownKeys() { throw new Error('no') } })
+    expect((inferSchema(list) as any).items).toEqual({})
   })
 
   test("an array's own iterator is not asked", () => {

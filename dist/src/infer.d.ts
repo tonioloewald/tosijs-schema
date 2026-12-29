@@ -2,11 +2,11 @@
  * Derive a JSON Schema from example data (data → schema, the runtime inverse
  * of `Infer<S>`'s schema → type). Structure only, open by default.
  *
- * Tree-shakeable by design: this module's only runtime import is the tiny
- * shared `./formats` (the format predicates it shares with the validator, so a
- * sniffed format can never reject its own sample). It never imports the
+ * Tree-shakeable by design: this module's only runtime imports are two tiny
+ * shared ones, `./formats` (the format predicates it shares with the validator,
+ * so a sniffed format can never reject its own sample) and `./sparse`. It never imports the
  * builder/validator/contract, so `import { inferSchema } from 'tosijs-schema'`
- * (or the `tosijs-schema/infer` subpath) stays ~1.9kB.
+ * (or the `tosijs-schema/infer` subpath) stays ~2kB.
  */
 import type { JSONSchema } from './schema.js';
 export interface InferOptions {

@@ -2,14 +2,15 @@
  * Derive a JSON Schema from example data (data → schema, the runtime inverse
  * of `Infer<S>`'s schema → type). Structure only, open by default.
  *
- * Tree-shakeable by design: this module's only runtime import is the tiny
- * shared `./formats` (the format predicates it shares with the validator, so a
- * sniffed format can never reject its own sample). It never imports the
+ * Tree-shakeable by design: this module's only runtime imports are two tiny
+ * shared ones, `./formats` (the format predicates it shares with the validator,
+ * so a sniffed format can never reject its own sample) and `./sparse`. It never imports the
  * builder/validator/contract, so `import { inferSchema } from 'tosijs-schema'`
- * (or the `tosijs-schema/infer` subpath) stays ~1.9kB.
+ * (or the `tosijs-schema/infer` subpath) stays ~2kB.
  */
 import type { JSONSchema } from './schema.js'
 import { FORMAT_VALIDATORS } from './formats.js'
+import { FIRST_ASK, heldIndexes } from './sparse.js'
 
 export interface InferOptions {
   /**
@@ -67,27 +68,18 @@ const hasHole = (a: unknown[]): boolean => {
   return false
 }
 
-/**
- * Add an array's items to `into`, one `undefined` standing for all its blanks,
- * which are alike to a schema. An array can claim 4 billion items and hold
- * none, so after a million blanks the rest is read by key instead, but only if
- * 100 random looks find nothing: listing the keys of a fuller array takes far
- * longer than counting, and enough memory to end the process.
- */
-function addItems(from: unknown[], into: unknown[]): void {
-  const { length } = from
+// Add an array's items to `into`, one `undefined` standing for all its blanks,
+// which are alike to a schema
+function addItems(from: any[], into: unknown[]): void {
   let blanks = 0
-  for (let i = 0, ask = 1e6; i < length; i++) {
-    if (from[i] !== undefined) into.push(from[i])
+  for (let i = 0, ask = FIRST_ASK; i < from.length; i++) {
+    const v = from[i]
+    if (v !== undefined) into.push(v)
     else if (++blanks === ask) {
       ask *= 2
-      let looks = 100
-      while (looks && !(i + Math.floor(Math.random() * (length - i)) in from)) looks--
-      if (looks) continue
-      for (const k of Object.getOwnPropertyNames(from)) {
-        const at = +k
-        if (at > i && at < length && String(at >>> 0) === k) into.push(from[at])
-      }
+      const held = heldIndexes(from, i + 1, i + 1 - blanks)
+      if (!held) continue
+      for (const k of held) if (k > i && from[k] !== undefined) into.push(from[k])
       break
     }
   }

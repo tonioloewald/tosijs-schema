@@ -138,6 +138,33 @@ var compilePattern = (pattern, emoji) => {
   return re;
 };
 
+// src/sparse.ts
+var FIRST_ASK = 100;
+var heldIndexes = (v, at, held) => {
+  const len = v.length;
+  const left = len - at;
+  if (held * 32 > left)
+    return;
+  for (let n = 0;n < 100; n++) {
+    const i = at + Math.floor(Math.random() * left);
+    if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
+      return;
+  }
+  let keys;
+  try {
+    keys = Object.getOwnPropertyNames(v);
+  } catch {
+    return;
+  }
+  const found = [];
+  for (const k of keys) {
+    const i = Number(k);
+    if (i >= 0 && i < len && Number.isInteger(i) && String(i) === k)
+      found.push(i);
+  }
+  return found;
+};
+
 // src/schema.ts
 var BUILDER = Symbol.for("tosijs-schema.builder");
 var isBuilder = (x) => x != null && typeof x === "object" && (x[BUILDER] === true || typeof x.validate === "function") && ("schema" in x);
@@ -445,31 +472,6 @@ var setKey = (o, k, v) => {
   }
 };
 var STRIDE = 97;
-var FIRST_ASK = 100;
-var heldIndexes = (v, at, held) => {
-  const len = v.length;
-  const left = len - at;
-  if (held * 32 > left)
-    return;
-  for (let n = 0;n < 100; n++) {
-    const i = at + Math.floor(Math.random() * left);
-    if (v[i] !== undefined || hasOwn(v, i))
-      return;
-  }
-  let keys;
-  try {
-    keys = ownKeys(v);
-  } catch {
-    return;
-  }
-  const found = [];
-  for (const k of keys) {
-    const i = Number(k);
-    if (i >= 0 && i < len && Number.isInteger(i) && String(i) === k)
-      found.push(i);
-  }
-  return found;
-};
 var mapItems = (data, fn) => {
   const len = data.length;
   let blanks = 0;
@@ -1709,23 +1711,19 @@ var hasHole = (a) => {
   return false;
 };
 function addItems(from, into) {
-  const { length } = from;
   let blanks = 0;
-  for (let i = 0, ask = 1e6;i < length; i++) {
-    if (from[i] !== undefined)
-      into.push(from[i]);
+  for (let i = 0, ask = FIRST_ASK;i < from.length; i++) {
+    const v = from[i];
+    if (v !== undefined)
+      into.push(v);
     else if (++blanks === ask) {
       ask *= 2;
-      let looks = 100;
-      while (looks && !(i + Math.floor(Math.random() * (length - i)) in from))
-        looks--;
-      if (looks)
+      const held = heldIndexes(from, i + 1, i + 1 - blanks);
+      if (!held)
         continue;
-      for (const k of Object.getOwnPropertyNames(from)) {
-        const at = +k;
-        if (at > i && at < length && String(at >>> 0) === k)
-          into.push(from[at]);
-      }
+      for (const k of held)
+        if (k > i && from[k] !== undefined)
+          into.push(from[k]);
       break;
     }
   }

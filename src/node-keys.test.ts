@@ -15,6 +15,7 @@ import(process.argv[1]).then((m) => {
   const run = {
     filter: (data) => m.filter(data, schema),
     inferSchema: (data) => m.inferSchema(data).properties,
+    enums: (data) => (m.inferSchema(Object.keys(data), { enums: true }), data),
   }
   const time = (name, data) => {
     const start = performance.now()
@@ -41,10 +42,10 @@ describe('ids that are multiples of 65,536, on Node', () => {
       const ran = Bun.spawnSync([node!, '-e', script, join(dir, 'index.mjs')])
       expect(ran.stderr.toString()).toBe('')
       const out = JSON.parse(ran.stdout.toString())
-      expect(Object.keys(out)).toEqual(['filter', 'inferSchema'])
+      expect(Object.keys(out)).toEqual(['filter', 'inferSchema', 'enums'])
       for (const { text, ids } of Object.values<any>(out)) {
         expect([text.kept, ids.kept]).toEqual([40_000, 40_000])
-        // unfixed, these took about 6,000 and 2,000 ms; text keys take 40
+        // unfixed, these took about 6,000, 2,000 and 2,000 ms; text keys take 40
         expect(ids.ms).toBeLessThan(text.ms * 5 + 500)
       }
     } finally {
