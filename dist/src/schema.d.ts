@@ -272,7 +272,20 @@ export interface ValidateOptions {
     strict?: boolean;
     /** @deprecated Use `strict` instead. */
     fullScan?: boolean;
+    /** See {@link Budget}. Running out answers `false`. */
+    budget?: Budget;
 }
+/**
+ * How much work one call may do, in steps: about one value put to one schema
+ * node, 5 to 40 ns. A call that runs out FAILS, whatever it had found so far.
+ *
+ * Unset, a call may take 100 million steps (up to a few seconds), and 2,000 more
+ * for every value in the data, so large ordinary data passes. Set a fixed number
+ * for a schema or data from a stranger; `Infinity` is no limit.
+ *
+ * It can't stop a `pattern` that backtracks, or a `$predicate` once it runs.
+ */
+export type Budget = number;
 /**
  * Does `val` satisfy the schema (a builder, or plain JSON Schema)? Never
  * throws on a well-formed schema.
@@ -297,6 +310,8 @@ export interface FilterOptions {
     strict?: boolean;
     /** @deprecated Use `strict` instead. */
     fullScan?: boolean;
+    /** See {@link Budget}. Running out answers an `Error`. */
+    budget?: Budget;
     /**
      * Strip without validating the result. Best-effort: where no union branch
      * fits, that part comes back with only the keys a sibling

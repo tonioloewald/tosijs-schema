@@ -6,7 +6,7 @@
  * The seam is structural — this module depends on nothing outside the
  * package, so the core consuming it can stay zero-dependency.
  */
-import { type JSONSchema, type Base } from './schema.js';
+import { type JSONSchema, type Base, type Budget } from './schema.js';
 /**
  * Supplied by the surface when a write lands at or under a contracted root:
  * the root path and the HYPOTHETICAL whole-root value the write would
@@ -120,7 +120,7 @@ export declare function unenforcedKeywords(schema: SchemaLike): string[];
  *
  * `validate` is the wrong function to hand such a plug: it answers a bare
  * boolean, and ignores keywords it does not enforce. This never throws, always
- * checks every item, and refuses what
+ * checks every item, within `validate`'s built-in work budget, and refuses what
  * `agentContract` refuses. There is no construction step here, so a schema with
  * anything in {@link unenforcedKeywords} gets an `Error` for EVERY value, and
  * so does one carrying `$predicate` while no evaluator is registered.
@@ -153,10 +153,14 @@ export declare const contractValidator: (value: unknown, schema: SchemaLike) => 
  *
  * Validation is strict by default — a gate that stochastically samples isn't
  * a gate. Pass `{ strict: false }` to accept sampled validation on huge roots.
+ *
+ * Each check has a work budget, `validate`'s own unless you set one, and a write
+ * that runs out of it is refused. See {@link Budget}.
  */
 export declare const agentContract: (schemas: Record<string, SchemaLike>, options?: {
     strict?: boolean;
     unknownPath?: "allow" | "refuse";
+    budget?: Budget;
 }) => AgentContract;
 export interface ExampleFinding {
     /** where in the schema tree, e.g. `root` or `root.properties.qty` */
@@ -169,7 +173,8 @@ export interface ExampleFinding {
      * `accepted` — a counterexample the gate lets through;
      * `unverifiable` — the computational half went unchecked: the entry passes
      * structurally but a `$predicate` applies and no evaluator is registered, or
-     * the evaluator did not judge the value (`reasons` says why)
+     * the evaluator did not judge the value, or the check ran out of its work
+     * budget (`reasons` says why)
      */
     problem: 'rejected' | 'accepted' | 'unverifiable';
     reasons?: string[];

@@ -1,7 +1,7 @@
-# tosijs-schema v1.16.4
+# tosijs-schema v1.17.0
 
 Schema-first validation for TypeScript/JavaScript — plain JSON Schema is the
-source of truth; types are inferred from it, not the other way around. ~11kB gzipped (or ~2kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
+source of truth; types are inferred from it, not the other way around. ~12kB gzipped (or ~2kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
 
 - Source: https://github.com/tonioloewald/tosijs-schema
 - npm: https://www.npmjs.com/package/tosijs-schema
@@ -19,6 +19,12 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
   (**1.16.0 is BREAKING** here: through 1.15.x sampling was the default. On
   1.5.0-1.15.x pass `{ strict: true }` to `validate` and `filter`; on anything
   older, upgrade.)
+- Every call has a work budget (1.17.0): `validate(data, schema, { budget: 1e6 })`,
+  also on `filter` and `agentContract`. Running out is a failure (`false` / an
+  `Error`, reason `ran out of its work budget`). Unset, it is 100 million steps
+  plus 2,000 per value in the data; `Infinity` is no limit. Set a small one for
+  data or schemas from strangers. It can't interrupt a backtracking `pattern` or
+  a running `$predicate`.
 - Implements a practical subset of JSON Schema. Enforced incl. `anyOf`,
   `oneOf` (exactly-one; expensive, warns), `exclusiveMinimum`/`Maximum`.
   NOT enforced: `$ref`, `allOf`, `not`, `if`/`then`/`else`,
@@ -39,7 +45,8 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
   format: tjs-lang's docs/predicate-source-format.md (one arrow function, or a
   cluster whose last function is the entry). It is code: tjs-lang runs only
   sources marked `trustPredicate(source)`. It runs last at its node; only `true`
-  accepts, and it never sees null/undefined, so give the node a `type`. The evaluator's third argument (1.15.0) is one object per validation;
+  accepts, and it never sees null/undefined, so give the node a `type` (since
+  1.17.0 the gates refuse one that null skips by accident). The evaluator's third argument (1.15.0) is one object per validation;
   setting `scope.refused = reason` means "not judged", which makes the whole
   validation false (a bare `false` is an ordinary no).
 - `agentContract(schemas, options?)`: contract gate for agent write surfaces
@@ -71,7 +78,7 @@ source of truth; types are inferred from it, not the other way around. ~11kB gzi
 - `M` / `M.func`: railway-oriented pipelines with schema-validated I/O and
   timeouts.
 - Tree-shakeable: `sideEffects: false`, per-concern modules. Named imports
-  shake to ~4.5–7.0kB; `tosijs-schema/infer` is a self-contained ~2.0kB subpath.
+  shake to ~5.2–8.0kB; `tosijs-schema/infer` is a self-contained ~2.0kB subpath.
 
 ## Files
 

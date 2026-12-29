@@ -19,12 +19,12 @@ export const heldIndexes = (v: any[], at: number, held: number): number[] | unde
   if (held * 32 > left) return
   // All holes at 100 random places: under about 5% full. Random, so that a
   // sender can't fill just the places that would be looked at.
-  for (let n = 0; n < 100; n++) {
-    const i = at + Math.floor(Math.random() * left)
-    if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i)) return
-  }
   let keys: string[]
   try {
+    for (let n = 0; n < 100; n++) {
+      const i = at + Math.floor(Math.random() * left)
+      if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i)) return
+    }
     keys = Object.getOwnPropertyNames(v)
   } catch {
     return // more than the engine can list, or a Proxy that won't say

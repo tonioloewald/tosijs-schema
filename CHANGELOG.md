@@ -5,6 +5,59 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.17.0] — 2026-12-29
+
+**BREAKING**, for very few: a call that does an extreme amount of work now
+fails, and the gates refuse one more kind of schema. Everything else answers as
+before. [What to change](./UPGRADING.md).
+
+### Changed (BREAKING)
+
+- **Every call has a work budget, and running out is a failure** (board #6055).
+  A small message or schema could keep `validate` or `filter` busy for hours:
+  nested unions, a schema with thousands of branches, one object repeated many
+  times by structured clone. Now `validate` answers `false` and `filter` an
+  `Error`, both with the reason `ran out of its work budget`.
+  - The built-in budget is 100 million steps, up to a few seconds, plus 2,000 for
+    each value in the data, so large ordinary data passes. A step is about one
+    value put to one schema node.
+  - **Before → after:** 3,000 rows of unions 10 deep took 7 s and passed; they
+    are now refused. To allow it, pass `{ budget: Infinity }`.
+- **`agentContract` and `contractValidator` refuse a `$predicate` that `null`
+  skips by accident** (board #5888), and `unenforcedKeywords` lists it. `null`
+  is never put to a predicate, so in `{ anyOf: [{ type: 'string' }, {}],
+  $predicate }` anyone could get past the check by sending `null`.
+  - **Before → after:** add a `type`, or say that `null` is allowed
+    (`type: ['string', 'null']`, `null` in an `enum`, a `{ type: 'null' }`
+    branch). `validate` itself is unchanged.
+
+### Added
+
+- `budget`, an option of `validate`, `filter` and `agentContract`: a number of
+  steps, for schemas or data from strangers. `Infinity` is no limit.
+- `checkExamples` reports an example or counterexample that ran out of budget as
+  `unverifiable`, since it proves nothing.
+
+### Fixed
+
+- `inferSchema`, `validate` and `filter` no longer throw because a nearly empty
+  array is a Proxy that won't describe its items. 1.16.4 introduced that in
+  `inferSchema`.
+
+### What it doesn't cover
+
+- A `pattern` that backtracks, and a `$predicate` once it runs.
+- On Node, one object with tens of thousands of number keys that a sender chose
+  to share a hash: about 3 s per megabyte, since 1.11.0. Many such objects in
+  one message are stopped (board #6104).
+- `inferSchema` and `diff` have no budget.
+
+### Size and speed
+
+The whole bundle is 12764 B gzipped (+1190 B), and `validate` alone is
+5471 B (+782 B). Ordinary data takes 1 to 14% longer than in 1.16.4, and a
+tiny call 1 to 2 ns longer.
+
 ## [1.16.4] — 2026-12-29
 
 Three fixes to `inferSchema`. For a sample with no blanks (holes or `undefined`),

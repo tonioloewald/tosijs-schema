@@ -247,11 +247,13 @@ will be one checker, work is counted as it happens, and running out is a failure
 A call that sets no budget gets a built-in one that grows with the size of the
 data (owner, same day, board #6064), because whoever needs it may not know to ask.
 
-Keys chosen to collide stay slow on Node until that budget exists (2026-12-29,
-board #6051). Asking `Object.keys` before `getOwnPropertyNames` refused them
+One object of keys chosen to collide stays slow on Node (2026-12-29, boards #6051
+and #6104). Asking `Object.keys` before `getOwnPropertyNames` refused them
 quickly, but it slowed ordinary objects with number keys by about half on Node
 and Bun, and small text-keyed ones by up to 8% (commit f092d31, taken out before
-1.16.3 shipped). With a budget, only those who ask for one pay.
+1.16.3 shipped). A leaner try for 1.17.0 still slowed 20,000 rows keyed by id by
+33% on Node and 59% on Bun. So the budget charges for collisions after the
+listing, which stops a message full of such objects, but not a single huge one.
 
 What we enforce is an allowlist, `ENFORCED_KEYWORDS`, not a list of what we don't
 (1.5.0). A denylist lets through every typo (`minumum`), every keyword the spec

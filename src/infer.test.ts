@@ -282,9 +282,13 @@ describe('inferSchema — structure and requirements', () => {
     expect((inferSchema(long, { enums: true }) as any).items).toEqual({ type: ['null', 'string'] })
   })
 
-  test("a Proxy that won't list its keys is counted through", () => {
-    const list = new Proxy(new Array(5000), { ownKeys() { throw new Error('no') } })
-    expect((inferSchema(list) as any).items).toEqual({})
+  test("a Proxy that won't list or describe its items is counted through", () => {
+    const no = () => { throw new Error('no') }
+    for (const trap of [{ ownKeys: no }, { getOwnPropertyDescriptor: no }]) {
+      const list = new Proxy(new Array(5000), trap)
+      expect((inferSchema(list) as any).items).toEqual({})
+      expect(validate(list, { type: 'array', items: {} })).toBe(true)
+    }
   })
 
   test("an array's own iterator is not asked", () => {

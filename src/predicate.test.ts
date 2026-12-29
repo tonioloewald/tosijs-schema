@@ -9,7 +9,7 @@ import {
   type PredicateScope,
   type JSONSchema,
 } from './schema'
-import { agentContract, checkExamples, unenforcedKeywords } from './contract'
+import { agentContract, checkExamples, contractValidator, unenforcedKeywords } from './contract'
 import { standInEvaluator } from './test-helpers'
 
 /**
@@ -401,5 +401,67 @@ describe('null and undefined are the type\'s business, never the predicate\'s (b
     expect(unenforcedKeywords({ $predicate: NOT_NULL }).join()).toContain('null/undefined')
     expect(() => agentContract({ a: { $predicate: NOT_NULL } })).toThrow('add an explicit type')
     expect(unenforcedKeywords({ type: 'string', $predicate: NOT_NULL })).toEqual([])
+  })
+
+  // #5888: null skips the check, so the gates refuse a schema that lets it in
+  // by accident, and accept one that says it may
+  const P = { $predicate: NOT_NULL }
+  const STR = { type: 'string' }
+  const byAccident: Record<string, any> = {
+    'an untyped branch': { anyOf: [STR, {}], ...P },
+    'a branch that is true': { anyOf: [STR, true], ...P },
+    'an untyped branch of a oneOf': { oneOf: [STR, { title: 'anything' }], ...P },
+    'an untyped branch, two unions down': { anyOf: [STR, { anyOf: [{ type: 'number' }, {}] }], ...P },
+    'both unions, each open': { anyOf: [STR, {}], oneOf: [STR, {}], ...P },
+    'further into the schema': { type: 'object', properties: { a: { anyOf: [STR, {}], ...P } } },
+  }
+  const onPurpose: Record<string, any> = {
+    'a type that lists null': { type: ['string', 'null'], ...P },
+    'type null': { type: 'null', ...P },
+    'an enum that lists null': { enum: ['a', null], ...P },
+    'const null': { const: null, ...P },
+    'a branch that is null': { anyOf: [STR, { type: 'null' }], ...P },
+    'a null branch beside an untyped one': { anyOf: [{ type: 'null' }, {}], ...P },
+  }
+  const refusesNull: Record<string, any> = {
+    'a type beside the union': { type: 'string', anyOf: [STR, {}], ...P },
+    'typed branches': { anyOf: [STR, { type: 'number' }], ...P },
+    'an enum without null': { enum: ['a', 'b'], ...P },
+    'a const beside an open union': { const: 'a', anyOf: [STR, {}], ...P },
+    'two untyped branches of a oneOf': { oneOf: [{}, {}], ...P },
+    'a branch that is false': { anyOf: [STR, false], ...P },
+  }
+  const never = () => false
+  for (const [name, schema] of Object.entries(byAccident)) {
+    test(`refused: ${name}`, () => {
+      expect(unenforcedKeywords(schema).join()).toContain('null gets in without being asked')
+      expect(() => agentContract({ x: schema })).toThrow('null gets in')
+      expect(contractValidator('a', schema)).toBeInstanceOf(Error)
+    })
+  }
+  for (const [name, schema] of Object.entries({ ...onPurpose, ...refusesNull })) {
+    test(`accepted: ${name}`, () => {
+      expect(unenforcedKeywords(schema)).toEqual([])
+      const prev = setPredicateEvaluator(never)
+      try {
+        // what the lint says about null has to be what validate does
+        expect([name, validate(null, schema)]).toEqual([name, name in onPurpose])
+        expect(contractValidator(null, schema) === true).toBe(name in onPurpose)
+        expect(agentContract({ x: schema })).toBeDefined()
+      } finally {
+        setPredicateEvaluator(prev)
+      }
+    })
+  }
+  test('an accidental way in is real: validate accepts null unasked', () => {
+    const prev = setPredicateEvaluator(never)
+    try {
+      for (const [name, schema] of Object.entries(byAccident)) {
+        const value = schema.properties ? { a: null } : null
+        expect([name, validate(value, schema)]).toEqual([name, true])
+      }
+    } finally {
+      setPredicateEvaluator(prev)
+    }
   })
 })

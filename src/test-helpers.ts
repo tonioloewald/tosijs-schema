@@ -37,3 +37,22 @@ export const standInEvaluator: PredicateEvaluator = (source, value) => {
     return false
   }
 }
+
+/** number keys that all land in one place in Node's table: V8's hash, undone */
+export const clashing = (n: number): number[] => {
+  const inverse = (m: number) => [1, 2, 3, 4, 5].reduce((x) => Math.imul(x, 2 - Math.imul(m, x)), m)
+  const unshift = (h: number, by: number) => {
+    let x = h
+    for (let done = by; done < 32; done += by) x = h ^ (x >>> by)
+    return x
+  }
+  const keys: number[] = []
+  for (let i = 1; keys.length < n; i++) {
+    let h = unshift(i << 14, 16)
+    h = unshift(Math.imul(h, inverse(2057)), 4)
+    h = unshift(Math.imul(h, inverse(5)), 12)
+    h = Math.imul(h + 1, inverse(32767))
+    if (h > 0) keys.push(h)
+  }
+  return keys
+}

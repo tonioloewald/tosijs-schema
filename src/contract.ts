@@ -17,6 +17,7 @@ import {
   type JSONSchema,
   type Base,
   type PredicateScope,
+  type Budget,
 } from './schema.js'
 import { compilePattern } from './formats.js'
 
@@ -323,6 +324,28 @@ const TYPE_DEPENDENT_KEYWORDS = [
   '$predicate',
 ]
 
+/**
+ * Does a node let `null` in, and does the schema say so? Only `type`, `const`,
+ * `enum` and the unions decide about null; every other keyword skips it.
+ */
+type NullWay = 'no' | 'named' | 'unnamed'
+const nullWay = (s: any): NullWay => {
+  if (s === false) return 'no'
+  if (s === null || typeof s !== 'object') return 'unnamed' // true, or not a schema (reported by itself)
+  const ways: NullWay[] = []
+  if (s.type !== undefined) ways.push([s.type].flat().includes('null') ? 'named' : 'no')
+  if (s.const !== undefined) ways.push(s.const === null ? 'named' : 'no')
+  if (Array.isArray(s.enum)) ways.push(s.enum.includes(null) ? 'named' : 'no')
+  for (const union of [s.anyOf, s.oneOf]) {
+    if (!Array.isArray(union)) continue
+    const open = union.map(nullWay).filter((way) => way !== 'no')
+    // null fits two branches of a oneOf: refused
+    if (open.length === 0 || (union === s.oneOf && open.length > 1)) ways.push('no')
+    else ways.push(open.includes('named') ? 'named' : 'unnamed')
+  }
+  return ways.includes('no') ? 'no' : ways.includes('named') ? 'named' : 'unnamed'
+}
+
 /** paths of anything in a schema tree a gate could advertise but validate would not enforce */
 const unenforced = (s: any, at = 'root'): string[] => {
   // boolean schemas are fully enforced (true accepts all, false refuses all)
@@ -369,6 +392,12 @@ const unenforced = (s: any, at = 'root'): string[] => {
           `primitives bypass ${dark.join('/')}; add an explicit type)`
       )
     }
+  } else if (s.$predicate !== undefined && nullWay(s) === 'unnamed') {
+    // the evaluator is never asked about null, so whoever sends null skips it
+    found.push(
+      `${at}.$predicate (null gets in without being asked, though the schema ` +
+        `never says null is allowed; add an explicit type, or name null)`
+    )
   }
   // cross-type dead constraints: minLength on a number, minimum on a string…
   // advertised in describe() but validate never consults them
@@ -449,12 +478,13 @@ export function unenforcedKeywords(schema: SchemaLike): string[] {
 
 /** `true`, or why not. The seams are `true | Error`, so an internal throw (a
  * malformed schema, a throwing evaluator) fails CLOSED as a reason. */
-const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): true | string => {
+const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean, budget?: Budget): true | string => {
   const reasons: string[] = []
   try {
     return (
       validateResolved(value, schema, {
         strict,
+        budget,
         onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`),
       }) || reasons.join('; ')
     )
@@ -470,7 +500,7 @@ const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean): t
  *
  * `validate` is the wrong function to hand such a plug: it answers a bare
  * boolean, and ignores keywords it does not enforce. This never throws, always
- * checks every item, and refuses what
+ * checks every item, within `validate`'s built-in work budget, and refuses what
  * `agentContract` refuses. There is no construction step here, so a schema with
  * anything in {@link unenforcedKeywords} gets an `Error` for EVERY value, and
  * so does one carrying `$predicate` while no evaluator is registered.
@@ -520,10 +550,13 @@ export const contractValidator = (value: unknown, schema: SchemaLike): true | Er
  *
  * Validation is strict by default — a gate that stochastically samples isn't
  * a gate. Pass `{ strict: false }` to accept sampled validation on huge roots.
+ *
+ * Each check has a work budget, `validate`'s own unless you set one, and a write
+ * that runs out of it is refused. See {@link Budget}.
  */
 export const agentContract = (
   schemas: Record<string, SchemaLike>,
-  options?: { strict?: boolean; unknownPath?: 'allow' | 'refuse' }
+  options?: { strict?: boolean; unknownPath?: 'allow' | 'refuse'; budget?: Budget }
 ): AgentContract => {
   // Same guard as `unknownPath` below: a non-boolean is a mistake in
   // configuration, and a gate should say so when it is built. Since 1.16.0
@@ -538,6 +571,11 @@ export const agentContract = (
     )
   }
   const strict = rawStrict ?? true
+  // and for the same reason: `budget: '1e6'` would refuse every write
+  const budget = options?.budget
+  if (budget !== undefined && !(typeof budget === 'number' && budget > 0)) {
+    throw new Error(`agentContract: budget must be a number of steps above 0, got ${String(budget)}`)
+  }
   // 'allow' (default, unchanged) — a write touching no contracted root passes,
   // which is right for a surface that deliberately contracts a subset.
   // 'refuse' — such a write is a breach. Opt-in because it is only correct when
@@ -710,7 +748,7 @@ export const agentContract = (
             `a $predicate but no evaluator is registered; the gate would fail open`
         )
       }
-      const verdict = judge(proposal.proposed, schema, strict)
+      const verdict = judge(proposal.proposed, schema, strict, budget)
       return verdict === true
         ? true
         : new Error(`contract violation at ${at} — ${verdict}`)
@@ -743,7 +781,8 @@ export interface ExampleFinding {
    * `accepted` — a counterexample the gate lets through;
    * `unverifiable` — the computational half went unchecked: the entry passes
    * structurally but a `$predicate` applies and no evaluator is registered, or
-   * the evaluator did not judge the value (`reasons` says why)
+   * the evaluator did not judge the value, or the check ran out of its work
+   * budget (`reasons` says why)
    */
   problem: 'rejected' | 'accepted' | 'unverifiable'
   reasons?: string[]

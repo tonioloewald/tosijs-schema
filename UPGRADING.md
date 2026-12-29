@@ -2,6 +2,21 @@
 
 What to change when you move to each release that broke something, newest first. The [CHANGELOG](./CHANGELOG.md) has the full list of changes, and the [README](./README.md#versioning--stability) says what this project counts as breaking.
 
+## To 1.17.0 (from 1.16.x) — a call that does too much work fails
+
+Most code needs no change. Two things can fail that didn't:
+
+| Case | ≤ 1.16.4 | 1.17.0 | If you hit it |
+| --- | --- | --- | --- |
+| `validate` or `filter` doing more than 100 million steps, plus 2,000 for each value in the data | runs until done, however long | **fails**: `ran out of its work budget` | simplify the schema, or pass `{ budget: Infinity }` for a schema and data you trust |
+| a schema given to `agentContract` or `contractValidator` with a `$predicate` on a node whose union lets `null` in by accident, such as `anyOf: [{ type: 'string' }, {}]` | constructs, and `null` skips the predicate | **refused**, naming the node | add a `type`; or, if `null` is fine, name it: `type: ['string', 'null']`, `null` in the `enum`, or a `{ type: 'null' }` branch |
+
+A step is about one value put to one schema node, so a list of a million plain rows doesn't come close. What does is a union of a thousand branches tried on hundreds of thousands of strings, or unions nested ten deep over thousands of rows: calls that took several seconds.
+
+**If you take schemas or data from strangers,** set a budget of your own. The built-in one grows with the data and allows up to a few seconds even for a small message: `validate(data, schema, { budget: 1_000_000 })` stops after about 10 to 40 ms. See [Work budget](./README.md#work-budget-budget) for what it can't stop.
+
+If you show `onError` messages to people or match on them, `root: ran out of its work budget` is a new one. It can follow an ordinary mismatch.
+
 ## To 1.16.0 (from 1.15.x) — `validate` and `filter` check every item by default
 
 Until now an array or dictionary of 194 or more items was *sampled* unless you passed `{ strict: true }`, so one bad item in a long list usually passed. Now everything is checked unless you ask for a sample. `agentContract` always worked this way.

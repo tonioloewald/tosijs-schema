@@ -105,13 +105,13 @@ var heldIndexes = (v, at, held) => {
   const left = len - at;
   if (held * 32 > left)
     return;
-  for (let n = 0;n < 100; n++) {
-    const i = at + Math.floor(Math.random() * left);
-    if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
-      return;
-  }
   let keys;
   try {
+    for (let n = 0;n < 100; n++) {
+      const i = at + Math.floor(Math.random() * left);
+      if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
+        return;
+    }
     keys = Object.getOwnPropertyNames(v);
   } catch {
     return;

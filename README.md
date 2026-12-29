@@ -9,7 +9,7 @@ A **schema-first** validation library. Define schemas, infer TypeScript types, v
 
 Your schemas are plain JSON Schema: store them, send them, or hand them to an LLM. No dependencies, no code generation, no `eval`.
 
-> **Upgrading?** 1.16.0 is a breaking release: `validate` and `filter` now check every item of a long list, where they used to sample. [What to change](./UPGRADING.md).
+> **Upgrading?** 1.17.0 is a breaking release, for very few: a call that does an extreme amount of work now fails instead of running on. From 1.15 or older, 1.16.0 matters more: every item of a long list is checked. [What to change](./UPGRADING.md).
 
 ## Installation
 
@@ -136,7 +136,7 @@ z.object({ email: z.string().email(), age: z.number().int().min(0) })
 | Output | Native JSON Schema | Proprietary | Native JSON Schema |
 | JSON Schema spec | Practical subset | N/A (not JSON Schema) | Draft 2020-12 compliant |
 | Syntax | `s.email` | `z.string().email()` | `Type.String({ format: 'email' })` |
-| Bundle | ~11kB (or ~2kB, `/infer` only) | ~14kB | ~64kB |
+| Bundle | ~12kB (or ~2kB, `/infer` only) | ~14kB | ~64kB |
 | Schema objects | Plain JSON (~200B) | Class instances (~3-5KB) | JSON Schema objects |
 | Runtime deps | 0 | 0 | 0 |
 | Performance | About as fast as Zod, or a little faster; sampling is opt-in | O(n) | JIT compiled (~32x faster than ours) |
@@ -177,7 +177,9 @@ tosijs-schema's advantage here is that there is nothing to prepare and no `eval`
 **A schema from someone you don't trust is input too.** `validate` never runs code from a schema (a `$predicate` runs only if the evaluator you registered agrees to), but two things can still hurt you:
 
 - **`pattern` is a regular expression that runs on your thread.** A hostile one, such as `^(a+)+$`, can take exponential time on a short string, and JavaScript can't interrupt it. Neither the pattern nor the data is sandboxed.
-- **A malformed schema (`{ required: 5 }`, `{ anyOf: [null] }`) can make `validate` throw** rather than answer, and unions nested many levels deep can make `filter` very slow, for each item of a list. Nothing is wrongly accepted, but wrap the call, or check the schema with `unenforcedKeywords()` or `agentContract` first; both name malformed keywords.
+- **A malformed schema (`{ required: 5 }`, `{ anyOf: [null] }`) can make `validate` throw** rather than answer. Nothing is wrongly accepted, but wrap the call, or check the schema with `unenforcedKeywords()` or `agentContract` first; both name malformed keywords.
+
+A schema can also be built to take very long, with nested unions or thousands of branches. Every call has a [work budget](#work-budget-budget), so that ends in a refusal. Set a small one for schemas from strangers.
 
 This matters for:
 - **Dynamic systems** where schemas are stored in databases or config
@@ -188,7 +190,7 @@ This matters for:
 
 ### JSON Schema Coverage
 
-tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~11kB bundle (tree-shakeable — see below) vs spec compliance.
+tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~12kB bundle (tree-shakeable — see below) vs spec compliance.
 
 **Supported:** `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf` (unions), `oneOf` (exactly-one), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `additionalProperties`, `format` (`email`, `uuid`, `uri`, `ipv4`, `date`, `date-time` — RFC 3339, `emoji`), boolean schemas (`true`/`false`), `$predicate` (with a registered evaluator), `default`, `title`, `description`
 
@@ -223,7 +225,7 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - You have a fixed set of schemas known at startup (compile once, validate millions)
 - You need maximum validation throughput (high-traffic APIs, real-time pipelines)
 - You're building with Fastify or Elysia (native TypeBox support)
-- Bundle size isn't a primary concern (~64kB vs ~11kB)
+- Bundle size isn't a primary concern (~64kB vs ~12kB)
 - Note: JIT mode uses `new Function()`, but interpreted mode (`Value.Check()`) works in CSP environments at ~18x slower
 
 ### When to Use tosijs-schema
@@ -299,7 +301,21 @@ filter(data, schema)   // the stripped data, or an Error
 
 Both check every item, so they take time proportional to the size of the data. `maxProperties` and the other counts are always enforced, and `type`, `maxLength`, `maxItems` and `maxProperties` are checked before a node's `anyOf`/`oneOf`, so they cap what its branches have to do.
 
-**Put `maxItems` on arrays you receive by structured clone** (`postMessage`, IndexedDB), at every level. One object can appear in such a message many times and is sent only once, but it is checked every time it appears, so a small message can take a long time. JSON can't do this.
+### Work budget: `{ budget }`
+
+```typescript
+validate(data, schema, { budget: 1_000_000 }) // about 10 to 40 ms
+```
+
+Every call counts its work, and one that runs out **fails**: `validate` answers `false`, `filter` an `Error`, and the reason is `ran out of its work budget`. A step is about one value put to one schema node, 5 to 40 ns.
+
+You don't have to set one. The built-in budget is 100 million steps, up to a few seconds, plus 2,000 for each value in the data, so large ordinary data passes. For data or schemas from strangers, set your own: it is a fixed number, whatever the size of the data. `Infinity` is no limit.
+
+It can't stop these:
+- **a `pattern` that backtracks**, or a `$predicate` once it runs. For a pattern from a stranger, see [above](#runtime-schema-support).
+- **one huge object with number keys chosen to share a hash, on Node:** about 3 seconds per megabyte. Limit the size of the messages you accept. A message with many such objects is stopped.
+
+`M.func` and `contractValidator` always use the built-in budget. `inferSchema` and `diff` have none.
 
 ### Sampling large, trusted data: `{ strict: false }`
 
@@ -387,14 +403,14 @@ Import only what you use. The package is `sideEffects: false` and each concern i
 | You import | Pulls in | gzipped |
 | --- | --- | --- |
 | `inferSchema` (from `tosijs-schema/infer`) | just inference | **~2.0 kB** |
-| `validate` | the validator | ~4.6 kB |
-| `s` (builder) | builder + validator | ~4.5 kB |
-| `filter` | validator + filter | ~6.1 kB |
-| `diff` | validator + schema diff | ~4.9 kB |
-| `agentContract` | validator + contract layer | ~7.0 kB |
-| everything | the whole library | ~11.3 kB |
+| `validate` | the validator | ~5.3 kB |
+| `s` (builder) | builder + validator | ~5.2 kB |
+| `filter` | validator + filter | ~7.0 kB |
+| `diff` | validator + schema diff | ~5.6 kB |
+| `agentContract` | validator + contract layer | ~8.0 kB |
+| everything | the whole library | ~12.5 kB |
 
-`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~2.0 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 4.5–7.0 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
+`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~2.0 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 5.2–8.0 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
 
 ## Agent Contracts
 
@@ -459,6 +475,8 @@ Through 1.13.0 the matcher was a string-prefix test, and a respelled multi-segme
 - **Send one proposal per transaction, not one per path.** A surface that applies N field writes to one root and checks each one separately pays O(N × root size) to say the same thing N times. Assemble the new root once, then `check` it once.
 - **Contract fine-grained roots.** `app.order` is cheaper to judge per write than `app`, and a huge root that rarely changes as a whole is the case `{ strict: false }` exists for (sampled validation: 97–145 items checked however long the collection, at the cost of exhaustiveness).
 
+Each check has a [work budget](#work-budget-budget). Set your own with `agentContract(schemas, { budget: 1_000_000 })`; a write that runs out of it is refused. `contractValidator` uses the built-in one.
+
 **`describe()` output carries this library's extension keys.** The plain-JSON contract keeps `$predicate`, `$counterexamples`, `$inferred` and any `x-*` keys, so a remote reader sees everything the gate enforces. Most JSON Schema tools ignore unknown keywords, but Ajv's default `strict` mode throws on them. Construct it with `new Ajv({ strict: false })` (or `strictSchema: false`), or strip `$`-prefixed keys before handing the contract to a strict validator. Stripping `$predicate` means that validator won't enforce what the gate does.
 
 **The gate fails closed.** Schemas are deep-copied at construction and again out of `describe()`, so mutating either the original schema object or `describe()`'s return value cannot change what `check()` enforces. Construction validates every schema key against an **allowlist** — the `ENFORCED_KEYWORDS` set `validate` actually implements, plus annotations (`title`, `description`, `default`, `examples`, `$counterexamples`, …) and `x-*` extensions. Anything else — `allOf`/`not`/`$ref`, unimplemented spec keywords, even typos like `minumum` — is refused with an `Error`: a constraint that ships in `describe()` as "what's legal" but is never enforced would be a silent hole; express such constraints via `$predicate` instead. Value-level holes are refused too: `format` outside `ENFORCED_FORMATS`, invalid `pattern` regexes, tuple `items` without an exact `maxItems` cap, and non-primitive `const`/`enum` members. Boolean schemas are legal and enforced (`properties: { key: false }` forbids the key). Protocol breaches fail closed as well: any write touching a contracted root — at it, under it, or above it — without a proposal for that exact root, a mismatched `proposal.root`, and ancestor writes spanning several contracted roots are all refused with an `Error` naming the breach.
@@ -510,7 +528,7 @@ validate([1], Cart)       // false
 
 This library treats the string as opaque. The canonical format is tjs-lang's [`$predicate` source format](https://github.com/tonioloewald/tjs-lang/blob/main/docs/predicate-source-format.md): one arrow function, or a cluster of function declarations whose last one is the entry. A predicate runs last, only on a value that matches the rest of its node, and never on `null` or `undefined`, even where the `type` allows them.
 
-**Give a node with a `$predicate` a `type`.** The `type` is what refuses `null` and `undefined`, so `{ $predicate: '(v) => v !== null' }` on its own accepts both without running. `unenforcedKeywords()` reports a node like that, and `agentContract` and `contractValidator` refuse it. They say nothing when the node also has a `const`, `enum`, `anyOf` or `oneOf`: those decide about `null` first, and if they accept it, the predicate isn't asked.
+**Give a node with a `$predicate` a `type`.** The `type` is what refuses `null` and `undefined`, so `{ $predicate: '(v) => v !== null' }` on its own accepts both without running. `unenforcedKeywords()` reports a node like that, and `agentContract` and `contractValidator` refuse it. Since 1.17.0 they also refuse one whose union lets `null` in by accident, such as `anyOf: [{ type: 'string' }, {}]`. If `null` really is fine, say so, with `type: ['string', 'null']`, an `enum` that lists it, or a `{ type: 'null' }` branch: then it is accepted, and the predicate isn't asked about it.
 
 **If you write an evaluator,** it is called as `(source, value, scope)` and accepts by returning exactly `true`. `scope` is one object per validation, the same for every call that validation makes, so you can key prepared work or a budget to it. When you can't judge a value (an unverifiable source, a budget spent), say so:
 
@@ -599,6 +617,7 @@ Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (Decemb
 | Decision | Rationale |
 |----------|-----------|
 | Every item checked by default (v1.16.0) | A caller who writes `validate` expects a check. Two of our own projects had used the sampling default to check data they didn't trust |
+| Every call has a work budget (v1.17.0) | A small message or schema can ask for hours of work, and the caller it hurts may not know to set a limit. Running out is a failure, never a pass |
 | Sampling is opt-in, `{ strict: false }` | Checks 97–145 evenly spaced items of a collection of 194 or more, always the first and last |
 | `maxProperties` enforced in every mode (v1.9.0) | O(N) in own keys, counting non-enumerable ones too (v1.11.0 — the earlier `max+1` short-circuit can't see keys `for..in` skips); only schemas that declare a count keyword pay it |
 | `additionalProperties: false` enforced (since v1.5.0) | Unknown keys are refused; previously a falsy-check bug skipped this — use `filter()` for lenient intake that strips extras instead |
@@ -626,16 +645,16 @@ Pin an exact version (or use a lockfile) if you cannot absorb a validation chang
 ```
 File             | % Funcs | % Lines | Uncovered Line #s
 -----------------|---------|---------|-------------------
-All files        |   99.83 |   99.87 |
+All files        |   99.85 |   99.89 |
  src/contract.ts |  100.00 |  100.00 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   98.99 |   99.24 | 431-437
+ src/schema.ts   |   99.08 |   99.35 | 431-437
  src/sparse.ts   |  100.00 |  100.00 |
 ```
 
-453 tests, 5248 assertions.
+531 tests, 5395 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

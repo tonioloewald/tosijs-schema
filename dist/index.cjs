@@ -145,13 +145,13 @@ var heldIndexes = (v, at, held) => {
   const left = len - at;
   if (held * 32 > left)
     return;
-  for (let n = 0;n < 100; n++) {
-    const i = at + Math.floor(Math.random() * left);
-    if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
-      return;
-  }
   let keys;
   try {
+    for (let n = 0;n < 100; n++) {
+      const i = at + Math.floor(Math.random() * left);
+      if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
+        return;
+    }
     keys = Object.getOwnPropertyNames(v);
   } catch {
     return;
@@ -404,7 +404,51 @@ var s = new Proxy(methods, {
     return;
   }
 });
-var ownKeys = (o) => Object.getOwnPropertyNames(o);
+var ownKeys = (o) => {
+  chargeBytes(o);
+  const keys = Object.getOwnPropertyNames(o);
+  work(keys.length);
+  if (keys.length > MANY)
+    chargeCollisions(keys);
+  return keys;
+};
+var keysOf = (o) => {
+  chargeBytes(o);
+  const keys = Object.keys(o);
+  work(keys.length);
+  return keys;
+};
+var chargeBytes = (o) => {
+  if (ArrayBuffer.isView(o))
+    work(o.length * 8 || 0);
+};
+var MANY = 4000;
+var SAMPLE = 2000;
+var chargeCollisions = (keys) => {
+  const c = keys[MANY >> 1].charCodeAt(0);
+  if (c > 57 || c < 48)
+    return;
+  let size = 1;
+  while (size < keys.length)
+    size *= 2;
+  const chains = new Map;
+  let links = 0;
+  for (let n = 0;n < SAMPLE; n++) {
+    const at = hashOf(+keys[Math.floor(Math.random() * keys.length)] | 0) & size - 1;
+    const met = chains.get(at) ?? 0;
+    links += met;
+    chains.set(at, met + 1);
+  }
+  work(Math.floor(links * (keys.length / SAMPLE) ** 2));
+};
+var hashOf = (n) => {
+  let h = ~n + (n << 15);
+  h ^= h >>> 12;
+  h += h << 2;
+  h ^= h >>> 4;
+  h = Math.imul(h, 2057);
+  return h ^ h >>> 16;
+};
 var UNREADABLE = Symbol("unreadable");
 var readProp = (o, k) => {
   try {
@@ -427,6 +471,67 @@ var unwrap = (x) => {
   }
 };
 var hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+var BASE = 1e8;
+var PER_VALUE = 2000;
+var OUT = new Error("ran out of its work budget");
+var left = Infinity;
+var FIXED = {};
+var source = FIXED;
+var counter;
+var work = (steps) => {
+  left -= steps;
+  if (!(left >= 0))
+    refill();
+};
+var refill = () => {
+  while (!(left >= 0)) {
+    if (source === FIXED || left !== left)
+      throw OUT;
+    const more = (counter ??= countValues(source)).next().value;
+    if (!more)
+      throw OUT;
+    left += more * PER_VALUE;
+  }
+};
+function* countValues(root) {
+  const seen = new Set([root]);
+  const todo = [root];
+  let n = 1;
+  for (let at = 0;at < todo.length; at++) {
+    const o = todo[at];
+    if (o === null || typeof o !== "object")
+      continue;
+    if (ArrayBuffer.isView(o)) {
+      n += o.byteLength >>> 3;
+      continue;
+    }
+    try {
+      const keys = Array.isArray(o) ? undefined : Object.keys(o);
+      const { length } = keys ?? o;
+      for (let i = 0, blanks = 0;i < length && blanks < 100; i++) {
+        const v = Object.getOwnPropertyDescriptor(o, keys ? keys[i] : i)?.value;
+        if (v === undefined)
+          blanks++;
+        else if (typeof v === "object" && !seen.has(v)) {
+          seen.add(v);
+          todo.push(v);
+        }
+        if (++n >= 1000) {
+          yield n;
+          n = 0;
+        }
+      }
+    } catch {}
+  }
+  yield n;
+  return 0;
+}
+var open = (data, opts) => {
+  const budget = typeof opts === "object" ? opts?.budget : undefined;
+  left = budget ?? BASE;
+  source = budget == null ? data : FIXED;
+  counter = undefined;
+};
 var warningsEnabled = true;
 var warnedOneOfCost = false;
 function setWarnings(on) {
@@ -441,11 +546,21 @@ var warnExpensive = () => {
   console.warn("[tosijs-schema] `oneOf` is validated by trying every branch (no short-circuit, unlike `anyOf`) — for a discriminated union, `anyOf` is cheaper. Silence with setWarnings(false). This warns once per process.");
 };
 var matchesType = (v, ty) => ty === "integer" ? typeof v === "number" && Number.isInteger(v) : ty === "array" ? Array.isArray(v) : ty === "object" ? typeof v === "object" && !Array.isArray(v) : ty === "number" ? typeof v === "number" : typeof v === ty;
-var pinRefusal = (v, s) => s.const !== undefined && v !== s.const ? "Const mismatch" : Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !s.enum.includes(v) ? "Enum mismatch" : undefined;
+var pinRefusal = (v, s) => {
+  if (s.const !== undefined && v !== s.const)
+    return "Const mismatch";
+  if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined)) {
+    work(s.enum.length >>> 3);
+    if (!s.enum.includes(v))
+      return "Enum mismatch";
+  }
+};
 var capRefusal = (v, s) => {
   if (v === null || v === undefined)
     return;
   if (s.type !== undefined) {
+    if (Array.isArray(s.type))
+      work(s.type.length);
     const types = (Array.isArray(s.type) ? s.type : [s.type]).filter((ty) => typeof ty === "string");
     if (types.length && !types.some((ty) => matchesType(v, ty))) {
       return `Expected ${types.filter((ty) => ty !== "null").join(" | ") || "null"}`;
@@ -479,11 +594,15 @@ var mapItems = (data, fn) => {
   for (let i = 0;i < len; i++) {
     if (data[i] !== undefined || ++blanks < ask)
       continue;
+    work(100 + (ask >> 1));
     ask *= 2;
     const own = heldIndexes(data, i + 1, i + 1 - blanks);
     if (!own)
       continue;
+    work(own.length);
     const out = Array.prototype.slice.call(data, 0, 0);
+    if (len < 50000000)
+      work(len >>> 5);
     out.length = len;
     for (const k of own)
       out[k] = fn(data[k], k);
@@ -553,7 +672,27 @@ function validate(val, builderOrSchema, opts) {
   }
   return validateResolved(val, schema, opts);
 }
-function validateResolved(val, schema, opts, sharedScope) {
+function validateResolved(val, schema, opts, scope) {
+  const outer = left, outerSource = source, outerCounter = counter;
+  open(val, opts);
+  try {
+    return check(val, schema, opts, scope);
+  } catch (e) {
+    if (e !== OUT)
+      throw e;
+    const onError = typeof opts === "function" ? opts : opts?.onError;
+    if (scope)
+      scope.refused ??= OUT.message;
+    if (onError)
+      onError("root", OUT.message);
+    return false;
+  } finally {
+    left = outer;
+    source = outerSource;
+    counter = outerCounter;
+  }
+}
+function check(val, schema, opts, sharedScope) {
   const scope = sharedScope ?? (predicateEvaluator ? {} : undefined);
   const onError = typeof opts === "function" ? opts : opts?.onError;
   const fullScan = wantsFullScan(opts);
@@ -563,7 +702,9 @@ function validateResolved(val, schema, opts, sharedScope) {
       onError(path.join(".") || "root", msg);
     return false;
   };
+  work(2);
   const walk = (v, s) => {
+    work(1);
     if (s === true)
       return true;
     if (s === false)
@@ -581,7 +722,7 @@ function validateResolved(val, schema, opts, sharedScope) {
     if (Array.isArray(s.anyOf)) {
       let matched = false;
       for (const sub of s.anyOf) {
-        if (validateResolved(v, sub, { strict: fullScan }, scope)) {
+        if (check(v, sub, { strict: fullScan }, scope)) {
           matched = true;
           break;
         }
@@ -595,7 +736,7 @@ function validateResolved(val, schema, opts, sharedScope) {
       warnExpensive();
       let matches = 0;
       for (const sub of s.oneOf) {
-        if (validateResolved(v, sub, { strict: fullScan }, scope)) {
+        if (check(v, sub, { strict: fullScan }, scope)) {
           matches++;
           if (matches > 1)
             break;
@@ -624,6 +765,7 @@ function validateResolved(val, schema, opts, sharedScope) {
         return err(`Expected ${s.type}`);
       t = s.type;
     } else if (Array.isArray(s.type)) {
+      work(s.type.length);
       let hasNonNull = false;
       for (const ty of s.type) {
         if (typeof ty !== "string" || ty === "null")
@@ -663,6 +805,8 @@ function validateResolved(val, schema, opts, sharedScope) {
         return err("Len < min");
       if (s.maxLength !== undefined && v.length > s.maxLength)
         return err("Len > max");
+      if (s.pattern || s.format)
+        work(v.length >>> 4);
       if (s.pattern) {
         try {
           if (!compilePattern(s.pattern, s.format === "emoji").test(v))
@@ -685,6 +829,7 @@ function validateResolved(val, schema, opts, sharedScope) {
           return err("Too few props");
       }
       if (s.required) {
+        work(s.required.length || 0);
         for (const k of s.required)
           if (!hasOwn(v, k))
             return err(`Missing ${k}`);
@@ -697,7 +842,9 @@ function validateResolved(val, schema, opts, sharedScope) {
         }
       }
       if (s.properties) {
+        let names = 0;
         for (const k in s.properties) {
+          names++;
           if (hasOwn(v, k)) {
             path.push(k);
             const val = readProp(v, k);
@@ -705,10 +852,13 @@ function validateResolved(val, schema, opts, sharedScope) {
               return err(`Unreadable ${k}`);
             const ok = walk(val, s.properties[k]);
             path.pop();
-            if (!ok)
+            if (!ok) {
+              work(names);
               return false;
+            }
           }
         }
+        work(names);
       }
       if (s.additionalProperties) {
         const keys = [];
@@ -760,10 +910,11 @@ function validateResolved(val, schema, opts, sharedScope) {
           const item = v[idx];
           if (item === undefined && step === 1 && !own && ++blanks > 1) {
             if (blanks === ask) {
+              work(100 + (ask >> 1));
               ask *= 2;
               own = heldIndexes(v, idx + 1, idx + 1 - blanks)?.filter((k) => k > idx);
               if (own) {
-                end = own.length;
+                work(end = own.length);
                 i = -1;
               }
             }
@@ -800,11 +951,30 @@ function filter(data, builderOrSchema, opts) {
       onError("root", AMBIGUOUS_MESSAGE);
     return new Error(`root: ${AMBIGUOUS_MESSAGE}`);
   }
+  const outer = left, outerSource = source, outerCounter = counter;
+  open(data, opts);
+  try {
+    return filterResolved(data, schema, onError, fullScan, skipValidation);
+  } catch (e) {
+    if (e !== OUT)
+      throw e;
+    if (onError)
+      onError("root", OUT.message);
+    return new Error(`root: ${OUT.message}`);
+  } finally {
+    left = outer;
+    source = outerSource;
+    counter = outerCounter;
+  }
+}
+function filterResolved(data, schema, onError, fullScan, skipValidation) {
   const trials = {};
   let filtered;
   try {
     filtered = filterData(data, schema, fullScan, trials);
   } catch (e) {
+    if (e === OUT)
+      throw e;
     return new Error(`internal filter error: ${thrownReason(e)}`);
   }
   if (!skipValidation) {
@@ -820,8 +990,10 @@ function filter(data, builderOrSchema, opts) {
     };
     let valid;
     try {
-      valid = validateResolved(filtered, schema, { onError: captureError, strict: fullScan });
+      valid = check(filtered, schema, { onError: captureError, strict: fullScan });
     } catch (e) {
+      if (e === OUT)
+        throw e;
       return new Error(`internal validation error: ${thrownReason(e)}`);
     }
     if (valid && trials.refused !== undefined) {
@@ -838,7 +1010,11 @@ var siblingNode = (rest, key) => key === null ? rest.items : rest.properties && 
 var keepOnce = (key, v, node, fullScan, trials, kept) => {
   if (v === null || typeof v !== "object")
     return v;
-  const home = kept.find((k) => siblingNode(k.rest, key) === node);
+  let at = 0;
+  while (at < kept.length && siblingNode(kept[at].rest, key) !== node)
+    at++;
+  work(at + 1);
+  const home = kept[at];
   const schema = key === null ? { type: "array", items: node } : node;
   if (!home)
     return filterData(v, schema, fullScan, trials);
@@ -854,6 +1030,7 @@ var keepOnce = (key, v, node, fullScan, trials, kept) => {
   return done.value;
 };
 function filterData(data, schema, fullScan, trials, kept) {
+  work(1);
   if (data === null || typeof data !== "object")
     return data;
   if (schema === null || typeof schema !== "object")
@@ -862,7 +1039,7 @@ function filterData(data, schema, fullScan, trials, kept) {
     return schema.sides.reduce((d, side) => pruneForbidden(d, side), data);
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
     const { anyOf, oneOf, ...siblings } = schema;
-    const rest = Object.keys(siblings).length ? siblings : null;
+    const rest = keysOf(siblings).length ? siblings : null;
     if (Array.isArray(oneOf)) {
       return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials, kept);
     }
@@ -878,7 +1055,7 @@ function filterData(data, schema, fullScan, trials, kept) {
   if (asObject && (schema.properties || apSchema)) {
     const result = {};
     if (schema.properties) {
-      for (const key of Object.keys(schema.properties)) {
+      for (const key of keysOf(schema.properties)) {
         if (hasOwn(data, key)) {
           const node = schema.properties[key];
           const v = data[key];
@@ -887,7 +1064,7 @@ function filterData(data, schema, fullScan, trials, kept) {
       }
     }
     if (apSchema) {
-      for (const key of Object.keys(data)) {
+      for (const key of keysOf(data)) {
         if (schema.properties && hasOwn(schema.properties, key))
           continue;
         const v = data[key];
@@ -914,6 +1091,7 @@ class Prune {
   }
 }
 function pruneForbidden(data, schema) {
+  work(1);
   if (data === null || typeof data !== "object" || schema === null || typeof schema !== "object")
     return data;
   if (Array.isArray(data)) {
@@ -927,7 +1105,7 @@ function pruneForbidden(data, schema) {
   if (!props && ap !== false && (ap === null || typeof ap !== "object"))
     return data;
   const out = {};
-  for (const k of Object.keys(data)) {
+  for (const k of keysOf(data)) {
     const declared = props !== null && hasOwn(props, k);
     if (!declared && ap === false)
       continue;
@@ -943,11 +1121,13 @@ function stripSchema(rest, branch) {
   const hasUnion = (x) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf);
   if (hasUnion(rest) && hasUnion(branch))
     return new Prune([rest, branch]);
+  work(4 + 2 * (keysOf(rest).length + keysOf(branch).length));
   const out = { ...rest, ...branch };
   if (rest.properties || branch.properties) {
+    work(2 * (keysOf(rest.properties ?? {}).length + keysOf(branch.properties ?? {}).length));
     const props = { ...rest.properties, ...branch.properties };
     if (rest.properties && branch.properties) {
-      for (const k of Object.keys(branch.properties)) {
+      for (const k of keysOf(branch.properties)) {
         if (hasOwn(rest.properties, k))
           props[k] = stripSchema(rest.properties[k], branch.properties[k]);
       }
@@ -955,7 +1135,7 @@ function stripSchema(rest, branch) {
     for (const side of [rest, branch]) {
       if (side.additionalProperties !== false)
         continue;
-      for (const k of Object.keys(props))
+      for (const k of keysOf(props))
         if (!side.properties || !hasOwn(side.properties, k))
           delete props[k];
     }
@@ -974,16 +1154,19 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
     if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest)))
       return false;
     const scope = {};
-    const ok = validateResolved(v, branch, { strict: fullScan }, scope) && (rest === null || validateResolved(v, rest, { strict: fullScan }, scope));
+    const ok = check(v, branch, { strict: fullScan }, scope) && (rest === null || check(v, rest, { strict: fullScan }, scope));
     if (scope.refused === undefined)
       return ok;
     trial.refused = scope.refused;
     return true;
-  } catch {
+  } catch (e) {
+    if (e === OUT)
+      throw e;
     return false;
   }
 };
 function filterAnyOf(data, branches, rest, fullScan, trials, outer = []) {
+  work(outer.length);
   const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }];
   for (const sub of branches) {
     const trial = {};
@@ -997,6 +1180,7 @@ function filterAnyOf(data, branches, rest, fullScan, trials, outer = []) {
   return pruneForbidden(data, rest);
 }
 function filterOneOf(data, branches, rest, fullScan, trials, outer = []) {
+  work(outer.length);
   const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }];
   const origMatches = [];
   const unstripped = {};
@@ -1016,9 +1200,11 @@ function filterOneOf(data, branches, rest, fullScan, trials, outer = []) {
     if (x === null || typeof x !== "object")
       return 0;
     let n = 0;
-    for (const k in x)
+    for (const k in x) {
+      work(1);
       if (hasOwn(x, k))
         n += 1 + size(x[k]);
+    }
     return n;
   };
   let best = null;
@@ -1401,6 +1587,29 @@ var TYPE_DEPENDENT_KEYWORDS = [
   ...CONSTRAINT_DOMAINS.map(([key]) => key),
   "$predicate"
 ];
+var nullWay = (s) => {
+  if (s === false)
+    return "no";
+  if (s === null || typeof s !== "object")
+    return "unnamed";
+  const ways = [];
+  if (s.type !== undefined)
+    ways.push([s.type].flat().includes("null") ? "named" : "no");
+  if (s.const !== undefined)
+    ways.push(s.const === null ? "named" : "no");
+  if (Array.isArray(s.enum))
+    ways.push(s.enum.includes(null) ? "named" : "no");
+  for (const union of [s.anyOf, s.oneOf]) {
+    if (!Array.isArray(union))
+      continue;
+    const open = union.map(nullWay).filter((way) => way !== "no");
+    if (open.length === 0 || union === s.oneOf && open.length > 1)
+      ways.push("no");
+    else
+      ways.push(open.includes("named") ? "named" : "unnamed");
+  }
+  return ways.includes("no") ? "no" : ways.includes("named") ? "named" : "unnamed";
+};
 var unenforced = (s, at = "root") => {
   if (s === true || s === false)
     return [];
@@ -1428,6 +1637,8 @@ var unenforced = (s, at = "root") => {
     if (dark.length > 0) {
       found.push(`${at} (constraints without a type — null/undefined and mismatched ` + `primitives bypass ${dark.join("/")}; add an explicit type)`);
     }
+  } else if (s.$predicate !== undefined && nullWay(s) === "unnamed") {
+    found.push(`${at}.$predicate (null gets in without being asked, though the schema ` + `never says null is allowed; add an explicit type, or name null)`);
   }
   const declaredTypes = typeof s.type === "string" ? [s.type] : Array.isArray(s.type) && s.type.every((x) => typeof x === "string") ? s.type : null;
   if (declaredTypes) {
@@ -1467,11 +1678,12 @@ function unenforcedKeywords(schema) {
     return [];
   return unenforced(s);
 }
-var judge = (value, schema, strict) => {
+var judge = (value, schema, strict, budget) => {
   const reasons = [];
   try {
     return validateResolved(value, schema, {
       strict,
+      budget,
       onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`)
     }) || reasons.join("; ");
   } catch (e) {
@@ -1500,6 +1712,10 @@ var agentContract = (schemas, options) => {
     throw new Error(`agentContract: strict must be a boolean, got ${JSON.stringify(rawStrict)} — ` + `only the literal false samples, so anything else is a mistake in configuration`);
   }
   const strict = rawStrict ?? true;
+  const budget = options?.budget;
+  if (budget !== undefined && !(typeof budget === "number" && budget > 0)) {
+    throw new Error(`agentContract: budget must be a number of steps above 0, got ${String(budget)}`);
+  }
   const rawUnknownPath = options?.unknownPath;
   if (rawUnknownPath !== undefined && rawUnknownPath !== "allow" && rawUnknownPath !== "refuse") {
     throw new Error(`agentContract: unknownPath must be 'allow' or 'refuse', got ` + `${JSON.stringify(options?.unknownPath)} — an unrecognized value would ` + `fall back to 'allow' and fail open, which is what this option exists to prevent`);
@@ -1581,7 +1797,7 @@ var agentContract = (schemas, options) => {
       if (predicated[proposal.root] && getPredicateEvaluator() == null) {
         return new Error(`contract breach at ${at} — contracted root '${proposal.root}' carries ` + `a $predicate but no evaluator is registered; the gate would fail open`);
       }
-      const verdict = judge(proposal.proposed, schema, strict);
+      const verdict = judge(proposal.proposed, schema, strict, budget);
       return verdict === true ? true : new Error(`contract violation at ${at} — ${verdict}`);
     },
     describe: () => {
