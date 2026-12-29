@@ -5,6 +5,29 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.4] — 2026-12-29
+
+Three fixes to `inferSchema`. For a sample with no blanks (holes or `undefined`),
+the schema it gives is exactly the same.
+
+### Fixed
+
+- **`inferSchema` could give a schema that refused its own sample** (board
+  #5887), though the README promises it never does. It happened with a list that
+  has a hole, such as `[1, , 2]`, or with `undefined` in a list of mixed kinds,
+  such as `[{}, undefined, 1]`. The items are now nullable there. JSON can't
+  hold either one; data in memory can.
+- **A nearly empty array that claims billions of items no longer holds it up.**
+  Structured clone can send one in a few bytes, and it took 40 seconds. It now
+  takes under a millisecond.
+- **On Node, it took quadratic time over keys that are multiples of 65,536**
+  (board #6061): 20,000 such ids took 0.45 s, and now take 13 ms.
+
+### Size
+
+The `tosijs-schema/infer` subpath is 1790 B gzipped (+129 B), and the whole
+bundle is 11522 B (+124 B).
+
 ## [1.16.3] — 2026-12-29
 
 Fixes a slowdown that 1.16.2 introduced on Node. Every answer is the same. **On

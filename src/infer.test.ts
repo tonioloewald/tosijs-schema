@@ -35,6 +35,17 @@ describe('inferSchema — acceptance: a schema accepts its own sample', () => {
     ['uri near-misses under formats', [{ u: 'http://' }, { u: 'http://[' }], { formats: true }],
     ['valid uris under formats', [{ u: 'https://a.co' }, { u: 'http://b.co/x' }], { formats: true }],
     ['date-ish strings under formats', [{ d: '2020-01-01' }, { d: '2021-06-15' }], { formats: true }],
+    // blanks: holes and undefined items (board #5887)
+    ['a hole', [1, , 2]],
+    ['a hole first, and one last', [, 'a', ,]],
+    ['a hole in a nested list', [[1.5, ,], [2]]],
+    ['a hole beside mixed kinds', [{ a: 1 }, , [1], 'x']],
+    ['undefined beside mixed kinds', [{ a: 1 }, undefined, [1]]],
+    ['undefined and null beside mixed kinds', [{ a: 1 }, undefined, null, 'x']],
+    ['a blank under enums', ['x', , 'x', undefined, 'x'], { enums: true }],
+    ['a blank under formats', ['2020-01-01', ,], { formats: true }],
+    ['4 billion holes', new Array(4294967295)],
+    ['4 billion holes and one item', Object.assign(new Array(4294967295), { 3000000000: 'x' })],
   ]
   for (const [name, sample, opts] of fixtures) {
     test(name, () => expect(accepts(sample, opts)).toBeTrue())
@@ -218,6 +229,24 @@ describe('inferSchema — structure and requirements', () => {
       { enums: { maxDistinct: 2 } }
     ).items as any
     expect(loose.properties.c.enum).toBeUndefined() // 3 distinct > maxDistinct 2
+  })
+
+  test('blanks make the items nullable, however many there are', () => {
+    const items = (sample: unknown) => (inferSchema(sample) as any).items
+    expect(items([1, , 2])).toEqual({ type: ['integer', 'null'] })
+    expect(items([1, , , undefined, 2])).toEqual({ type: ['integer', 'null'] })
+    expect(items([{}, , 1]).anyOf.at(-1)).toEqual({ type: ['null'] })
+    expect(items([{}, null, 1]).anyOf.at(-1)).toEqual({ type: 'null' }) // as before
+  })
+
+  test('a list that claims 4 billion items is read by the ones it holds', () => {
+    const long: any = new Array(4294967295)
+    long[7] = 1
+    long[4294967294] = 'last'
+    long.name = 'not an item'
+    const start = performance.now()
+    expect((inferSchema(long) as any).items).toEqual({ type: ['integer', 'null', 'string'] })
+    expect(performance.now() - start).toBeLessThan(2000) // counting takes 40 s
   })
 
   test("a key named '__proto__' is described like any other", () => {

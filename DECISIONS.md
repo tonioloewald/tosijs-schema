@@ -244,7 +244,8 @@ the answer. Measure memory as well as time before changing this.
 A budget, not trusted and untrusted modes (owner, 2026-12-29, board #6055).
 There's no point checking what you trust, or trusting what you check. So there
 will be one checker, work is counted as it happens, and running out is a failure.
-Whether callers who set no budget get one is board #6064.
+A call that sets no budget gets a built-in one that grows with the size of the
+data (owner, same day, board #6064), because whoever needs it may not know to ask.
 
 Keys chosen to collide stay slow on Node until that budget exists (2026-12-29,
 board #6051). Asking `Object.keys` before `getOwnPropertyNames` refused them

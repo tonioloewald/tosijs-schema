@@ -6,7 +6,7 @@
  * shared `./formats` (the format predicates it shares with the validator, so a
  * sniffed format can never reject its own sample). It never imports the
  * builder/validator/contract, so `import { inferSchema } from 'tosijs-schema'`
- * (or the `tosijs-schema/infer` subpath) stays ~1.6kB.
+ * (or the `tosijs-schema/infer` subpath) stays ~1.7kB.
  */
 import type { JSONSchema } from './schema.js'
 import { FORMAT_VALIDATORS } from './formats.js'
@@ -62,8 +62,33 @@ const scalarType = (v: unknown): string => {
   return typeof v // 'string' | 'boolean'
 }
 
-/** stable-sorted unique list — output must be byte-identical for equal input */
-const uniqSorted = (xs: string[]): string[] => Array.from(new Set(xs)).sort()
+/**
+ * Stable-sorted unique list — output must be byte-identical for equal input.
+ * Not a Set: Node's takes quadratic time over some ordinary key names, such as
+ * ids that are multiples of 65,536 (board #6061).
+ */
+const uniqSorted = (xs: string[]): string[] => {
+  const seen = Object.create(null)
+  for (const x of xs) seen[x] = true
+  return Object.keys(seen).sort()
+}
+
+/**
+ * Add an array's items to `into`. Blanks (holes, and `undefined` items) are all
+ * alike to a schema, so one stands for the rest. An array can claim 4 billion
+ * items and hold none, so a very long one is read by its keys, not by counting.
+ */
+const LONG = 10_000_000
+function addItems(from: any[], into: unknown[]): void {
+  const { length } = from
+  const items =
+    length > LONG
+      ? Object.keys(from).filter((k) => +k < length && String(+k >>> 0) === k).map((k) => from[+k])
+      : from
+  const before = into.length
+  for (const v of items) if (v !== undefined) into.push(v)
+  if (into.length - before < length) into.push(undefined)
+}
 
 /**
  * Collapse a list of same-position values into one schema, unifying across
@@ -103,7 +128,9 @@ function unify(values: unknown[], opts: InferOptions, path: string): JSONSchema 
   // anyOf, so a value of each kind validates against its own branch (this is
   // what keeps the roundtrip guarantee on heterogeneous same-position data)
   if (kinds.length === 1) return withNull(kinds[0]!, hasNull)
-  const branches = hasNull ? [...kinds, { type: 'null' } as JSONSchema] : kinds
+  // `['null']` is the form that accepts undefined as well
+  const type = values.includes(undefined) ? ['null'] : 'null'
+  const branches = hasNull ? [...kinds, { type } as JSONSchema] : kinds
   return { anyOf: branches }
 }
 
@@ -173,11 +200,10 @@ function unifyArrayValues(
   path: string
 ): JSONSchema {
   const total = arrays.reduce((n, a) => n + a.length, 0)
-  let items: unknown[]
+  const items: unknown[] = []
   if (opts.sampleSize !== undefined && total > opts.sampleSize) {
     // bound the copy to sampleSize — don't flatten a huge array just to
     // slice it away (total is counted from lengths, no copy)
-    items = []
     for (const a of arrays) {
       for (const el of a) {
         items.push(el)
@@ -187,7 +213,7 @@ function unifyArrayValues(
     }
     opts.onTruncate?.({ path: path || '(root)', sampled: items.length, total })
   } else {
-    items = arrays.flat()
+    for (const a of arrays) addItems(a, items)
   }
   if (items.length === 0) return { type: 'array' }
   return { type: 'array', items: unify(items, opts, `${path}[]`) }

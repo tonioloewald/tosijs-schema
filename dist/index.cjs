@@ -1702,7 +1702,23 @@ var scalarType = (v) => {
     return Number.isInteger(v) ? "integer" : "number";
   return typeof v;
 };
-var uniqSorted = (xs) => Array.from(new Set(xs)).sort();
+var uniqSorted = (xs) => {
+  const seen = Object.create(null);
+  for (const x of xs)
+    seen[x] = true;
+  return Object.keys(seen).sort();
+};
+var LONG = 1e7;
+function addItems(from, into) {
+  const { length } = from;
+  const items = length > LONG ? Object.keys(from).filter((k) => +k < length && String(+k >>> 0) === k).map((k) => from[+k]) : from;
+  const before = into.length;
+  for (const v of items)
+    if (v !== undefined)
+      into.push(v);
+  if (into.length - before < length)
+    into.push(undefined);
+}
 function unify(values, opts, path) {
   const nonNull = values.filter((v) => v !== null && v !== undefined);
   const hasNull = nonNull.length < values.length;
@@ -1721,7 +1737,8 @@ function unify(values, opts, path) {
     kinds.push(scalarSchema(scalars, opts));
   if (kinds.length === 1)
     return withNull(kinds[0], hasNull);
-  const branches = hasNull ? [...kinds, { type: "null" }] : kinds;
+  const type = values.includes(undefined) ? ["null"] : "null";
+  const branches = hasNull ? [...kinds, { type }] : kinds;
   return { anyOf: branches };
 }
 function scalarSchema(scalars, opts) {
@@ -1773,9 +1790,8 @@ function unifyObjects(objs, opts, path) {
 }
 function unifyArrayValues(arrays, opts, path) {
   const total = arrays.reduce((n, a) => n + a.length, 0);
-  let items;
+  const items = [];
   if (opts.sampleSize !== undefined && total > opts.sampleSize) {
-    items = [];
     for (const a of arrays) {
       for (const el of a) {
         items.push(el);
@@ -1787,7 +1803,8 @@ function unifyArrayValues(arrays, opts, path) {
     }
     opts.onTruncate?.({ path: path || "(root)", sampled: items.length, total });
   } else {
-    items = arrays.flat();
+    for (const a of arrays)
+      addItems(a, items);
   }
   if (items.length === 0)
     return { type: "array" };
