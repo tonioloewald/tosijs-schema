@@ -86,7 +86,7 @@ var isFullDate = (v) => {
 };
 var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 var rxEmoji;
-var RX_HOST = /^[\0- ]*(?:https?|wss?|ftp|file):[/\\]*([^/\\?#]*)/i;
+var RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|file:[/\\]{2})([^/\\?#]*)/i;
 var canHoldName = (v) => {
   if (v.length <= 253)
     return true;
@@ -111,8 +111,6 @@ var FORMAT_VALIDATORS = {
   uri: (v) => {
     if (!canHoldName(v))
       return false;
-    if (URL.canParse)
-      return URL.canParse(v);
     try {
       new URL(v);
       return true;
@@ -175,23 +173,20 @@ var FIXED = {};
 var left = Infinity;
 var source = FIXED;
 var counter;
-var depth = 0;
-var outer = [];
+var running = false;
 var open = (data, budget) => {
-  if (depth++)
-    outer.push([left, source, counter]);
+  const outer = running ? { left, source, counter } : undefined;
+  running = true;
   left = budget ?? BASE;
   source = budget == null ? data : FIXED;
   counter = undefined;
+  return outer;
 };
-var close = () => {
-  if (--depth)
-    [left, source, counter] = outer.pop();
-  else {
-    left = Infinity;
-    source = FIXED;
-    counter = undefined;
-  }
+var close = (outer) => {
+  running = outer !== undefined;
+  left = outer ? outer.left : Infinity;
+  source = outer ? outer.source : FIXED;
+  counter = outer ? outer.counter : undefined;
 };
 var work = (steps) => {
   left -= steps;
@@ -359,6 +354,7 @@ var oddLimit = (x, refuse) => {
 };
 var PATTERNS = [new Map, new Map];
 var patternsHeld = 0;
+var THROWN = 200;
 var matches = (pattern, emoji, v) => {
   if (pattern instanceof RegExp)
     pattern = pattern.source;
@@ -366,28 +362,21 @@ var matches = (pattern, emoji, v) => {
     return null;
   const known = PATTERNS[emoji ? 1 : 0];
   let re = known.get(pattern);
-  if (re === undefined) {
-    work(100 + pattern.length);
-    try {
-      re = new RegExp(pattern, emoji ? "u" : "");
-    } catch {
-      re = null;
-    }
-    patternsHeld += 1000 + pattern.length;
-    if (patternsHeld > 2000000) {
-      PATTERNS[0].clear();
-      PATTERNS[1].clear();
-      patternsHeld = 1000 + pattern.length;
-    }
-    known.set(pattern, re);
-  }
-  if (re === null)
-    return null;
-  work(pattern.length + v.length >>> 4);
+  work((pattern.length + v.length >>> 4) + (re === undefined ? 100 + pattern.length : 0));
   try {
+    if (re === undefined) {
+      re = new RegExp(pattern, emoji ? "u" : "");
+      patternsHeld += 1000 + pattern.length;
+      if (patternsHeld > 2000000) {
+        PATTERNS[0].clear();
+        PATTERNS[1].clear();
+        patternsHeld = 1000 + pattern.length;
+      }
+      known.set(pattern, re);
+    }
     return re.test(v);
   } catch {
-    known.set(pattern, null);
+    work(THROWN + pattern.length);
     return null;
   }
 };
@@ -815,7 +804,7 @@ function validate(val, builderOrSchema, opts) {
   return validateResolved(val, schema, opts);
 }
 function validateResolved(val, schema, opts, scope) {
-  open(val, typeof opts === "object" ? opts?.budget : undefined);
+  const outer = open(val, typeof opts === "object" ? opts?.budget : undefined);
   try {
     return check(val, schema, opts, scope);
   } catch (e) {
@@ -828,7 +817,7 @@ function validateResolved(val, schema, opts, scope) {
       onError("root", RAN_OUT);
     return false;
   } finally {
-    close();
+    close(outer);
   }
 }
 function check(val, schema, opts, sharedScope) {
@@ -933,8 +922,11 @@ function check(val, schema, opts, sharedScope) {
         const fits = FORMAT_VALIDATORS[s.format];
         if (fits) {
           work(FORMAT_STEPS + (v.length >>> 3));
-          if (!fits(v))
+          if (!fits(v)) {
+            if (s.format === "uri")
+              work(THROWN);
             return err("Format invalid");
+          }
         }
       }
     }
@@ -1074,7 +1066,7 @@ function filter(data, builderOrSchema, opts) {
       onError("root", AMBIGUOUS_MESSAGE);
     return new Error(`root: ${AMBIGUOUS_MESSAGE}`);
   }
-  open(data, typeof opts === "object" ? opts?.budget : undefined);
+  const outer = open(data, typeof opts === "object" ? opts?.budget : undefined);
   try {
     return filterResolved(data, schema, onError, fullScan, skipValidation);
   } catch (e) {
@@ -1084,7 +1076,7 @@ function filter(data, builderOrSchema, opts) {
       onError("root", RAN_OUT);
     return new Error(`root: ${RAN_OUT}`);
   } finally {
-    close();
+    close(outer);
   }
 }
 function filterResolved(data, schema, onError, fullScan, skipValidation) {
@@ -1753,13 +1745,13 @@ var nullWay = (s, known) => {
 };
 var unenforced = (schema) => {
   const found = [];
-  open(schema, undefined);
+  const outer = open(schema, undefined);
   try {
     findUnenforced(schema, "root", found, { done: new Map, nulls: new Map });
   } catch (e) {
     found.push(`root (${e === OUT ? `checking the schema ${RAN_OUT}` : `internal validation error: ${thrownReason(e)}`})`);
   } finally {
-    close();
+    close(outer);
   }
   return found;
 };

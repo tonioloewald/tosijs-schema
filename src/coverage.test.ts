@@ -1,7 +1,7 @@
 import { describe, test, expect, afterAll } from 'bun:test'
 import { heapStats } from 'bun:jsc'
 import { s, validate, diff, filter, setWarnings, setPredicateEvaluator, BUILDER, isBuilder } from './schema'
-import { agentContract, checkExamples, contractValidator } from './contract'
+import { agentContract, checkExamples, contractValidator, unenforcedKeywords } from './contract'
 import { M } from './monad'
 import { unsampledBadArray } from './test-helpers'
 
@@ -1904,6 +1904,13 @@ describe('format: uri', () => {
     ['http://example.com:80/' + 'a%20'.repeat(300), true],
     ['http://' + '\u4e00'.repeat(300) + '@example.com/', true],
     ['data:text/plain,' + '\u4e00'.repeat(300), true],
+    // a file has no host, unless there is a name between the second slash and the third
+    ['file:///' + '\u4e00'.repeat(300), true],
+    ['file:///Users/me/' + 'a%20'.repeat(300), true],
+    ['file:/' + '\u4e00'.repeat(300), true],
+    ['FILE:\\\\\\' + '\u4e00'.repeat(300), true],
+    ['file://server/' + '\u4e00'.repeat(300), true],
+    ['file://' + '\u4e00'.repeat(300) + '/share', false],
     // a host that no name can be, however it is written
     ['http://' + '\u4e00'.repeat(300) + '/', false],
     ['http:\\\\' + '\u4e00'.repeat(300) + '\\', false],
@@ -1915,14 +1922,31 @@ describe('format: uri', () => {
   test('a host name has a longest length, and nothing else changed', () => {
     for (const [url, fits] of cases) expect([url, validate(url, uri)]).toEqual([url, fits])
   })
-  test('the same where there is no URL.canParse', () => {
-    const { canParse } = URL
-    try {
-      ;(URL as any).canParse = undefined
-      for (const [url, fits] of cases) expect([url, validate(url, uri)]).toEqual([url, fits])
-    } finally {
-      URL.canParse = canParse
+})
+
+describe('a keyword that holds the wrong kind of thing refuses, and does not throw', () => {
+  const cases: [any, any][] = [
+    ['a@b.co', { format: 5 }],
+    ['a@b.co', { format: ['email'] }],
+    ['a', { pattern: 5 }],
+    ['a', { pattern: ['a'] }],
+    [{ a: 1 }, { required: 5 }],
+    [{ a: 1 }, { required: 'a' }],
+    [{ a: 1 }, { required: new Set(['a']) }],
+    [{ a: 1 }, { required: ['a', ['a']] }],
+    [{ a: 1 }, { required: [null] }],
+    [5, { minimum: [5] }],
+  ]
+  test('in validate and filter, and unenforcedKeywords names it', () => {
+    for (const [value, schema] of cases) {
+      const name = JSON.stringify(schema)
+      expect([name, validate(value, schema)]).toEqual([name, false])
+      expect([name, filter(value, schema) instanceof Error]).toEqual([name, true])
+      expect([name, unenforcedKeywords(schema).join()]).toEqual([name, expect.stringContaining('must be')])
     }
+    // a regular expression, which a schema built in code may hold, is one
+    expect(validate('abc', { pattern: /^A/i } as any)).toBe(false)
+    expect(validate('abc', { pattern: /^a/ } as any)).toBe(true)
   })
 })
 

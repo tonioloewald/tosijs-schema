@@ -1,6 +1,27 @@
 // Shared test fixtures. Not shipped (not re-exported from index.ts) and kept
 // out of the coverage table by bunfig.toml.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { PredicateEvaluator } from './schema'
+
+/** a real Node, for what Bun can't show; `undefined` where there is none */
+export const node = globalThis.Bun?.which('node') ?? undefined
+/** run a script on Node, given the library's path and this file's; what it printed */
+export const onNode = async (script: string, input = ''): Promise<any> => {
+  const dir = mkdtempSync(join(tmpdir(), 'tosijs-schema-node-'))
+  try {
+    for (const [from, to] of [['../index.ts', 'index.mjs'], ['test-helpers.ts', 'helpers.mjs']] as const) {
+      const built = await Bun.build({ entrypoints: [join(import.meta.dir, from)], outdir: dir, target: 'node', format: 'esm', naming: to })
+      if (!built.success) throw new Error(`${from}: ${built.logs.join()}`)
+    }
+    const ran = Bun.spawnSync([node!, '-e', script, join(dir, 'index.mjs'), join(dir, 'helpers.mjs')], { stdin: Buffer.from(input) })
+    if (ran.stderr.length) throw new Error(ran.stderr.toString())
+    return JSON.parse(ran.stdout.toString())
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
 
 /**
  * `{ strict: false }` samples arrays and dictionaries of 194+ items, stepping
@@ -121,4 +142,72 @@ export const hostile: Record<string, () => [data: any, schema: any]> = {
   '40 lists with chosen indexes': () => { const keys = clashing(4000); return [times(40, () => { const list: any[] = []; for (const k of keys) list[k] = 1; return list }), each(each({}))] },
   'a schema with chosen names, copied for each row': () => [times(200, () => ({ a: 1 })), each({ properties: dict(4000, ((keys) => (i) => keys[i])(clashing(4000)), () => ({})), anyOf: [{ properties: { a: {} } }] })],
   'a schema with chosen keywords, copied for each row': () => [times(200, () => ({ a: 1 })), each({ ...dict(4000, ((keys) => (i) => keys[i])(clashing(4000)), () => 1), anyOf: [{ properties: { a: {} } }] })],
+}
+
+
+/**
+ * Asks the same questions again after the process has been busy, and after calls
+ * that ran out of stack, and says which answers changed. None may: what a call
+ * answers depends on what it was given. repeatable.test.ts runs it here and on Node.
+ * `compileDeep` also compiles patterns with the stack nearly full. Not on Node:
+ * it ends the process there ("RegExpCompiler Allocation failed"), for anyone.
+ */
+export const changedAnswers = (m: any, compileDeep: boolean): string[] => {
+  // parsed, as data off the wire is: engines store those strings differently
+  const TEXTS: string[] = JSON.parse(JSON.stringify([
+    'https://m\u00fcnchen.de/', 'https://espa\u00f1a.es/a?b=\u00fc', 'https://example.com/', 'https://\u4f8b\u3048.jp/', 'https://\u043f\u0440.\u0440\u0444/',
+    'https://m%C3%BCnchen.de/', 'nope', 'http://', 'mailto:a@b.co', 'a@b.co', '\u00fc@b.co', 'a@b', '2026-02-28', '2026-02-30',
+    '2026-02-28T10:00:00Z', '2016-12-31T23:59:60Z', '2026-02-28 10:00', '10.0.0.1', '10.0.0.256', '3fa9c1d2-0000-4000-8000-000000000000',
+    '\ud83d\ude00', '\u00a9', '', 'abc',
+  ]))
+  const SCHEMAS = [
+    ...['email', 'uri', 'date', 'date-time', 'ipv4', 'uuid', 'emoji', 'other'].map((format) => ({ type: 'string', format })),
+    ...['^a', 'b$', '\\u00fc', '[\u00fc\u00f1]', '(', '\\d{2}'].map((pattern) => ({ type: 'string', pattern })),
+    { type: 'string', pattern: '\\p{Extended_Pictographic}', format: 'emoji' },
+    { type: 'string', oneOf: [{ pattern: '^a' }, { pattern: 'c$' }] },
+  ]
+  const ask = () => SCHEMAS.map((schema) => TEXTS.map((text) => m.validate(text, schema)))
+  const first = ask()
+  const changed: string[] = []
+  const compare = (when: string) =>
+    ask().forEach((row, i) => row.forEach((answer, j) => {
+      if (answer !== first[i]![j]) changed.push(`${when}: ${JSON.stringify(SCHEMAS[i])} ${JSON.stringify(TEXTS[j])} was ${first[i]![j]}`)
+    }))
+  for (let i = 0; i < 400; i++) ask() // 9,600 for each format
+  compare('after 9,600 calls')
+  // the engines optimise a single question sooner than a mixture
+  for (const [i, schema] of SCHEMAS.entries()) {
+    for (const [j, text] of TEXTS.entries()) {
+      if (!first[i]![j]) continue
+      for (let k = 0; k < 20_000; k++) {
+        if (m.validate(text, schema)) continue
+        changed.push(`call ${k}: ${JSON.stringify(schema)} ${JSON.stringify(text)} was true`)
+        break
+      }
+    }
+  }
+  // Ask at every depth there is, so that some calls run out of stack at each
+  // step of the work. `fresh` patterns are compiled down there, the rest aren't.
+  const fresh: any[] = []
+  const down = (depth: number, step: number): void => {
+    const schema = { type: 'string', pattern: `a|${step}|${depth}` }
+    if (compileDeep) fresh.push(schema)
+    try {
+      if (compileDeep) m.validate('abc', schema)
+      m.validate('abc', SCHEMAS[8 + (depth % 6)])
+      m.filter({ a: 'abc' }, { type: 'object', properties: { a: SCHEMAS[depth % 8] } })
+    } catch {}
+    down(depth + 1, step)
+  }
+  for (let step = 0; step < 12; step++) {
+    fresh.length = 0
+    // a different start, so the stack ends at a different place
+    const start = (more: number): void => (more ? start(more - 1) : down(0, step))
+    try { start(step) } catch {}
+    for (const schema of fresh.slice(-500)) {
+      if (!m.validate('abc', schema)) changed.push(`after running out of stack: ${JSON.stringify(schema)}`)
+    }
+  }
+  compare('after running out of stack')
+  return changed
 }

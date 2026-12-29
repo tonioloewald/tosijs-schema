@@ -40,8 +40,9 @@ let rxEmoji: RegExp | undefined
 // Chinese characters took Node 1.5 s, and 64,000 combining marks took Bun 1 s.
 // A name is 253 characters at most, so a longer one that needs those rules is
 // refused. Plain ASCII hosts are cheap at any length, and left alone. The parser
-// drops tabs and newlines wherever they are, so this must too.
-const RX_HOST = /^[\0- ]*(?:https?|wss?|ftp|file):[/\\]*([^/\\?#]*)/i
+// drops tabs and newlines wherever they are, so this must too. `file:///name`
+// has no host: only what follows two slashes is one.
+const RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|file:[/\\]{2})([^/\\?#]*)/i
 const canHoldName = (v: string): boolean => {
   if (v.length <= 253) return true
   const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ''))?.[1]
@@ -74,8 +75,8 @@ export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v),
   uri: (v) => {
     if (!canHoldName(v)) return false
-    // where it exists: a URL that doesn't parse throws, 2 µs each on Node
-    if (URL.canParse) return URL.canParse(v)
+    // not URL.canParse: on Node 20 to 22 it starts to refuse hosts such as
+    // `münchen.de` once it has been called a few thousand times
     try {
       new URL(v)
       return true

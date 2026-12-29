@@ -1,10 +1,19 @@
 export declare const RAN_OUT = "ran out of its work budget";
 /** Every `catch` between `work` and `open` must rethrow this. */
 export declare const OUT: Error;
-/** Start a call's own budget: a fixed number of steps, or the built-in one, which grows with `data`. */
-export declare const open: (data: any, budget: number | undefined) => void;
+export interface Interrupted {
+    left: number;
+    source: any;
+    counter: Generator<number, number> | undefined;
+}
+/**
+ * Start a call's own budget: a fixed number of steps, or the built-in one, which
+ * grows with `data`. Give what it returns to `close`. Neither calls anything, so
+ * neither can stop halfway when the stack is nearly full.
+ */
+export declare const open: (data: any, budget: number | undefined) => Interrupted | undefined;
 /** End it, whatever happened (`finally`), and go on with the one it interrupted. */
-export declare const close: () => void;
+export declare const close: (outer: Interrupted | undefined) => void;
 export declare const work: (steps: number) => void;
 /** `Object.keys`, counted. Ask it before copying an object with `...`, which is slow in the same way as `ownKeys`. */
 export declare const keysOf: (o: any) => string[];
@@ -44,5 +53,7 @@ export declare const listed: (list: any[], v: any) => boolean;
  * its number.
  */
 export declare const limit: (x: any, refuse: number) => number;
+/** what a throw costs, in steps: 2 to 8 us on Node, ten times less on Bun */
+export declare const THROWN = 200;
 /** Does the pattern match? `null`: it isn't a valid regular expression. */
 export declare const matches: (pattern: unknown, emoji: boolean, v: string) => boolean | null;

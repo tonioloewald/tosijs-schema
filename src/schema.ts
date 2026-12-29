@@ -5,7 +5,7 @@ import {
   ENFORCED_FORMATS,
 } from './formats.js'
 import { FIRST_ASK, heldIndexes } from './sparse.js'
-import { OUT, RAN_OUT, chargeCollisions, close, keysOf, limit, listed, matches, open, ownKeys, same, work } from './budget.js'
+import { OUT, RAN_OUT, chargeCollisions, close, keysOf, limit, listed, matches, open, ownKeys, THROWN, same, work } from './budget.js'
 
 // re-export so existing consumers of `ENFORCED_FORMATS` from 'tosijs-schema' keep working
 export { ENFORCED_FORMATS }
@@ -930,7 +930,7 @@ export function validateResolved(
   opts?: ValidateOptions | ErrorHandler,
   scope?: PredicateScope
 ): boolean {
-  open(val, typeof opts === 'object' ? opts?.budget : undefined)
+  const outer = open(val, typeof opts === 'object' ? opts?.budget : undefined)
   try {
     return check(val, schema, opts, scope)
   } catch (e) {
@@ -940,7 +940,7 @@ export function validateResolved(
     if (onError) onError('root', RAN_OUT)
     return false
   } finally {
-    close()
+    close(outer)
   }
 }
 
@@ -1070,7 +1070,10 @@ function check(
         const fits = FMT[s.format]
         if (fits) {
           work(FORMAT_STEPS + (v.length >>> 3))
-          if (!fits(v)) return err('Format invalid')
+          if (!fits(v)) {
+            if (s.format === 'uri') work(THROWN) // a URL that doesn't parse throws
+            return err('Format invalid')
+          }
         }
       }
     }
@@ -1281,7 +1284,7 @@ export function filter(
 
   // Strip first, then validate the stripped result — filter's job is to
   // remove extras, so they must not trip additionalProperties: false
-  open(data, typeof opts === 'object' ? opts?.budget : undefined)
+  const outer = open(data, typeof opts === 'object' ? opts?.budget : undefined)
   try {
     return filterResolved(data, schema, onError, fullScan, skipValidation)
   } catch (e) {
@@ -1289,7 +1292,7 @@ export function filter(
     if (onError) onError('root', RAN_OUT)
     return new Error(`root: ${RAN_OUT}`)
   } finally {
-    close()
+    close(outer)
   }
 }
 

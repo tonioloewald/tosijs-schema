@@ -372,14 +372,14 @@ const nullWay = (s: any, known: Map<any, NullWay>): NullWay => {
  */
 const unenforced = (schema: any): string[] => {
   const found: string[] = []
-  open(schema, undefined)
+  const outer = open(schema, undefined)
   try {
     findUnenforced(schema, 'root', found, { done: new Map(), nulls: new Map() })
   } catch (e) {
     // nested past the stack, or a getter that throws
     found.push(`root (${e === OUT ? `checking the schema ${RAN_OUT}` : `internal validation error: ${thrownReason(e)}`})`)
   } finally {
-    close()
+    close(outer)
   }
   return found
 }

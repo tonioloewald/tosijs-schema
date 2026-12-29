@@ -514,6 +514,8 @@ describe('what each kind of work costs', () => {
     'a limit given as text': [9_700, 10_600, check(5, { maximum: '9'.repeat(4 * N) })],
     'a list of types, for null': [9_700, 10_600, check(null, { type: times(N, () => 'null') })],
     'compiling a pattern': [10_300, 11_200, (budget) => check('x', { type: 'string', pattern: 'x|' + 'y'.repeat(N) + unique++ })(budget)],
+    'patterns that are not': [299_000, 327_000, check(times(1000, () => 'x'), { items: { anyOf: [{ type: 'string', pattern: '(' }, any] } })],
+    'URLs that are not': [210_000, 230_000, check(times(1000, () => 'nope'), { items: { anyOf: [{ type: 'string', format: 'uri' }, any] } })],
     'a long pattern, compiled before': [97_100, 106_000, check(times(100, () => 'x'), { items: { type: 'string', pattern: 'x|' + 'y'.repeat(16_000) } })],
     'a format, many times': [106_000, 116_000, check(times(N, () => 'a@b.co'), { items: { type: 'string', format: 'email' } })],
     'a tuple, in filter': [19_400, 21_200, strip(times(N, () => 1), { items: times(N, () => any) })],

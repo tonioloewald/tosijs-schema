@@ -1,13 +1,9 @@
 import { describe, test, expect } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { clashing, hostile } from './test-helpers'
+import { clashing, hostile, node, onNode } from './test-helpers'
 
 // Node's Map and Set take quadratic time over some ordinary ids, such as
 // multiples of 65,536. Bun's don't, so this has to run on a real Node (board
 // #6051, reported by tjs-lang, and #6061).
-const node = Bun.which('node')
 
 const script = `
 const object = (name) => Object.fromEntries(Array.from({ length: 40000 }, (_, i) => [name(i), { a: 1, junk: 1 }]))
@@ -33,22 +29,6 @@ import(process.argv[1]).then((m) => {
   console.log(JSON.stringify(out))
 })
 `
-
-// run a script on Node, given the library's path and the test helpers'; what it printed
-const onNode = async (script: string, input = ''): Promise<any> => {
-  const dir = mkdtempSync(join(tmpdir(), 'tosijs-schema-node-'))
-  try {
-    for (const [from, to] of [['../index.ts', 'index.mjs'], ['test-helpers.ts', 'helpers.mjs']] as const) {
-      const built = await Bun.build({ entrypoints: [join(import.meta.dir, from)], outdir: dir, target: 'node', format: 'esm', naming: to })
-      expect(built.success).toBe(true)
-    }
-    const ran = Bun.spawnSync([node!, '-e', script, join(dir, 'index.mjs'), join(dir, 'helpers.mjs')], { stdin: Buffer.from(input) })
-    expect(ran.stderr.toString()).toBe('')
-    return JSON.parse(ran.stdout.toString())
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-}
 
 describe('ids that are multiples of 65,536, on Node', () => {
   test.skipIf(!node)('filter and inferSchema take about as long as for other keys', async () => {

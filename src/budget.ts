@@ -22,24 +22,32 @@ const FIXED = {}
 let left = Infinity
 let source: any = FIXED // the running call's data, which earns it more steps, or FIXED
 let counter: Generator<number, number> | undefined // made when the base runs out
-let depth = 0
-const outer: [number, any, Generator<number, number> | undefined][] = []
+let running = false
 
-/** Start a call's own budget: a fixed number of steps, or the built-in one, which grows with `data`. */
-export const open = (data: any, budget: number | undefined): void => {
-  if (depth++) outer.push([left, source, counter])
+export interface Interrupted {
+  left: number
+  source: any
+  counter: Generator<number, number> | undefined
+}
+/**
+ * Start a call's own budget: a fixed number of steps, or the built-in one, which
+ * grows with `data`. Give what it returns to `close`. Neither calls anything, so
+ * neither can stop halfway when the stack is nearly full.
+ */
+export const open = (data: any, budget: number | undefined): Interrupted | undefined => {
+  const outer = running ? { left, source, counter } : undefined
+  running = true
   left = budget ?? BASE
   source = budget == null ? data : FIXED
   counter = undefined
+  return outer
 }
 /** End it, whatever happened (`finally`), and go on with the one it interrupted. */
-export const close = (): void => {
-  if (--depth) [left, source, counter] = outer.pop()!
-  else {
-    left = Infinity
-    source = FIXED
-    counter = undefined
-  }
+export const close = (outer: Interrupted | undefined): void => {
+  running = outer !== undefined
+  left = outer ? outer.left : Infinity
+  source = outer ? outer.source : FIXED
+  counter = outer ? outer.counter : undefined
 }
 
 export const work = (steps: number): void => {
@@ -251,39 +259,37 @@ const oddLimit = (x: any, refuse: number): number => {
 
 // A `pattern` is compiled once: the validator meets the same schema node for
 // every item of a list. Keyed by the pattern itself, one map per flag, since
-// building a key would copy the pattern each time. `null` is a pattern that
-// doesn't compile, remembered because finding out again throws, which takes 8 us
-// on Node. Emptied when it holds 2,000 patterns or 2 MB of them, so a stream of
-// schemas can't grow it.
-const PATTERNS: Map<string, RegExp | null>[] = [new Map(), new Map()]
+// building a key would copy the pattern each time. Emptied when it holds 2,000
+// patterns or 2 MB of them, so a stream of schemas can't grow it.
+//
+// Only what compiled is kept, NEVER a failure: a good pattern also throws when
+// the stack is nearly full, and remembering that made it refuse everything until
+// the process ended (the second 1.17.0 review). A failure is charged for instead.
+const PATTERNS: Map<string, RegExp>[] = [new Map(), new Map()]
 let patternsHeld = 0
+/** what a throw costs, in steps: 2 to 8 us on Node, ten times less on Bun */
+export const THROWN = 200
 /** Does the pattern match? `null`: it isn't a valid regular expression. */
 export const matches = (pattern: unknown, emoji: boolean, v: string): boolean | null => {
   if (pattern instanceof RegExp) pattern = pattern.source
   if (typeof pattern !== 'string') return null
   const known = PATTERNS[emoji ? 1 : 0]!
   let re = known.get(pattern)
-  if (re === undefined) {
-    work(100 + pattern.length)
-    try {
-      re = new RegExp(pattern, emoji ? 'u' : '') // counted: two lines above
-    } catch {
-      re = null
-    }
-    patternsHeld += 1000 + pattern.length
-    if (patternsHeld > 2_000_000) {
-      PATTERNS[0]!.clear()
-      PATTERNS[1]!.clear()
-      patternsHeld = 1000 + pattern.length
-    }
-    known.set(pattern, re)
-  }
-  if (re === null) return null
-  work((pattern.length + v.length) >>> 4)
+  work(((pattern.length + v.length) >>> 4) + (re === undefined ? 100 + pattern.length : 0))
   try {
-    return re.test(v) // counted: two lines above, bar a pattern that backtracks (documented)
+    if (re === undefined) {
+      re = new RegExp(pattern, emoji ? 'u' : '') // counted: line above the `try`
+      patternsHeld += 1000 + pattern.length
+      if (patternsHeld > 2_000_000) {
+        PATTERNS[0]!.clear()
+        PATTERNS[1]!.clear()
+        patternsHeld = 1000 + pattern.length
+      }
+      known.set(pattern, re)
+    }
+    return re.test(v) // counted: the same, bar a pattern that backtracks (documented)
   } catch {
-    known.set(pattern, null) // too large for the engine, which says so only now
+    work(THROWN + pattern.length) // the message holds the whole pattern
     return null
   }
 }

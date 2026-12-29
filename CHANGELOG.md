@@ -60,8 +60,7 @@ before. [What to change](./UPGRADING.md).
   released version. A field declared with `s.url` was enough, with no say over the
   schema: 500 KB of accents in the host name took 4 s on Node and 17 s on Bun.
   On older versions, `s.url.max(2048)` avoids it.
-- A failing `uri` or an invalid `pattern` is about 50 times quicker on Node, and
-  a long `pattern` no longer costs its own length for each value.
+- A long `pattern` no longer costs its own length for each value.
 - `unenforcedKeywords` and the gates walk a node used in several places once,
   not once for each way to reach it, which doubled with every level. They have a
   work budget too, and a schema that holds itself is named, not a stack overflow.
@@ -80,8 +79,8 @@ before. [What to change](./UPGRADING.md).
 
 ### Size and speed
 
-The whole bundle is 13734 B gzipped (+2160 B), `validate` alone is 6140 B
-(+1451 B), and `/infer` is 2169 B (+169 B). Ordinary data takes 0 to 7% longer
+The whole bundle is 13782 B gzipped (+2208 B), `validate` alone is 6169 B
+(+1480 B), and `/infer` is 2158 B (+158 B). Ordinary data takes 0 to 7% longer
 than in 1.16.4 on Node and 3 to 20% longer on Bun, most for lists of small
 objects. A tiny call takes 3 to 5 ns longer.
 

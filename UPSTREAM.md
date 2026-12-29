@@ -85,11 +85,18 @@ practices: file, don't fix — never edit the other repo from here).
 - **V8 (Node): `Object.getOwnPropertyNames` and `{ ...o }` take quadratic time
   over number keys that share a hash,** and the hash has no secret in it, so a
   sender can choose them: 16,000 keys (200 KB) take 0.8 s on Node 22.22.1 and
-  2 ms on Bun. `Object.keys`, `JSON.parse` and assignment are quick. NOT
-  REPORTED: it can be used against any Node server, so it would go to Node's
-  security process, and that is the owner's decision. `chargeCollisions` in
-  `src/budget.ts` works around it, and can go when Node's hash has a seed.
-
+  2 ms on Bun. `Object.keys`, `JSON.parse` and assignment are quick. Node
+  documents this publicly for `Map` and `Set` as something applications must
+  guard against ([nodejs/node#68114](https://github.com/nodejs/node/pull/68114),
+  2026-12-11), without mentioning these two. Not reported: saying so to Node
+  needs the owner's OK. `chargeCollisions` in `src/budget.ts` works around it.
+- **Node 20 to 22: `URL.canParse` starts to answer `false` for hosts such as
+  `münchen.de`** after a few thousand calls. `new URL` is right. Seen on 20.10.0,
+  20.18.1, 22.22.0 and 22.22.1, not on 18.18.2 or 24.13.0. Not reported, as
+  above. We don't use `canParse` (`src/formats.ts`).
+- **V8 ends the process ("RegExpCompiler Allocation failed") when a regular
+  expression first runs with the stack nearly full.** Seen on Node 22.22.1. It
+  isn't about this library, and nothing here can catch it.
 - **Bun: `bun build --outfile` ignores the output path when a sourcemap is
   requested.** This is [oven-sh/bun#19729](https://github.com/oven-sh/bun/issues/19729),
   open since Bun 1.2.12. A fix PR (#30884) was closed unmerged, and the
