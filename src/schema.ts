@@ -3,9 +3,9 @@ import {
   RX_EMOJI_ATOM,
   FORMAT_VALIDATORS as FMT,
   ENFORCED_FORMATS,
-  compilePattern,
 } from './formats.js'
 import { FIRST_ASK, heldIndexes } from './sparse.js'
+import { OUT, RAN_OUT, chargeCollisions, close, keysOf, limit, listed, matches, open, ownKeys, same, work } from './budget.js'
 
 // re-export so existing consumers of `ENFORCED_FORMATS` from 'tosijs-schema' keep working
 export { ENFORCED_FORMATS }
@@ -587,80 +587,6 @@ export const s = new Proxy(methods, {
 // VALIDATOR
 
 /**
- * Own string keys of a DATA value, including NON-ENUMERABLE ones.
- *
- * `for..in` + `hasOwn` — what every one of these sites used to do — sees only
- * *enumerable* own properties, so a non-enumerable own property was invisible
- * to `additionalProperties: false` (it passed as though absent), invisible to
- * `additionalProperties: <schema>` (never validated against anything), and
- * uncounted by `min/maxProperties`. That is a fail-open: the check returned
- * `true` having not looked. `JSON.parse` never produces such a property, but a
- * live JS object can — and `agentContract` judges live objects
- * (`proposal.proposed`), which is where it mattered.
- *
- * Also FASTER than `for..in` + a `hasOwnProperty` call per key (measured 0.52x
- * to 0.81x across 10/100/1000 keys) — the per-key call dominates. Prototype
- * keys stay excluded, as before.
- */
-const ownKeys = (o: any): string[] => {
-  chargeBytes(o)
-  const keys = Object.getOwnPropertyNames(o)
-  work(keys.length)
-  if (keys.length > MANY) chargeCollisions(keys)
-  return keys
-}
-const keysOf = (o: any): string[] => {
-  chargeBytes(o)
-  const keys = Object.keys(o)
-  work(keys.length)
-  return keys
-}
-
-// A typed array has a key per item, which take 100 to 200 ns each to list, and
-// it says how many before the call that lists them
-const chargeBytes = (o: any): void => {
-  if (ArrayBuffer.isView(o)) work((o as Uint8Array).length * 8 || 0) // a DataView has none
-}
-
-const MANY = 4000
-const SAMPLE = 2000
-/**
- * On Node, `getOwnPropertyNames` takes quadratic time over number keys that
- * share a hash, and a sender can choose such keys: 0.8 s for 32,000. Charge for
- * the collisions, judging by a random sample, so a message can't hold many such
- * objects. It comes after the listing, so it can't stop a single huge one: that
- * takes a listing by `Object.keys` first, and slowed 20,000 ordinary rows keyed
- * by id by 33% on Node and 59% on Bun.
- */
-const chargeCollisions = (keys: string[]): void => {
-  const c = keys[MANY >> 1]!.charCodeAt(0)
-  if (c > 57 || c < 48) return // numbers are always listed first
-  let size = 1
-  while (size < keys.length) size *= 2
-  const chains = new Map<number, number>()
-  let links = 0
-  for (let n = 0; n < SAMPLE; n++) {
-    const at = hashOf(+keys[Math.floor(Math.random() * keys.length)]! | 0) & (size - 1)
-    const met = chains.get(at) ?? 0
-    links += met
-    chains.set(at, met + 1)
-  }
-  // pairs in the sample, scaled up to pairs in the whole
-  work(Math.floor(links * (keys.length / SAMPLE) ** 2))
-}
-// V8's ComputeUnseededHash. Were an engine to use another, this would only stop
-// seeing the collisions.
-const hashOf = (n: number): number => {
-  let h = ~n + (n << 15)
-  h ^= h >>> 12
-  h += h << 2
-  h ^= h >>> 4
-  h = Math.imul(h, 2057)
-  return h ^ (h >>> 16)
-}
-
-
-/**
  * Read a property without letting USER CODE escape as an exception.
  *
  * `validate` is documented in three shipped files as never throwing, and a
@@ -717,81 +643,10 @@ export const unwrap = (x: any): any => {
   }
 }
 
+// what checking a format costs beyond its length, in steps
+const FORMAT_STEPS = 10
+
 const hasOwn = (o: any, k: string) => Object.prototype.hasOwnProperty.call(o, k)
-
-// WORK BUDGET
-//
-// Every public call has a budget, counted in steps as the work is done, and
-// running out is a failure. A step is about one value put to one schema node:
-// 5 to 40 ns. Whatever loops, lists or recurses says so to `work` first; a loop
-// that doesn't is a way to hold the thread (budget.test.ts times them all).
-//
-// These are module-level because the checker never awaits. A call made from
-// inside another (by a getter or a $predicate evaluator) has its own budget.
-const BASE = 100_000_000
-const PER_VALUE = 2_000
-const OUT = new Error('ran out of its work budget')
-let left = Infinity
-const FIXED = {}
-let source: any = FIXED // the running call's data, which earns it more steps, or FIXED
-let counter: Generator<number, number> | undefined // made when the base runs out
-const work = (steps: number): void => {
-  left -= steps
-  // written so that NaN (a Proxy's idea of a length) runs out as well
-  if (!(left >= 0)) refill()
-}
-const refill = (): void => {
-  while (!(left >= 0)) {
-    if (source === FIXED || left !== left) throw OUT
-    const more = (counter ??= countValues(source)).next().value
-    if (!more) throw OUT
-    left += more * PER_VALUE
-  }
-}
-
-// Counts the values in the data a thousand at a time, and only once the base
-// budget is spent, so what a schema never looks at is not walked for nothing.
-// Each object counts once. What only claims to be large earns nothing.
-function* countValues(root: any): Generator<number, number> {
-  const seen = new Set<any>([root])
-  const todo = [root]
-  let n = 1
-  for (let at = 0; at < todo.length; at++) {
-    const o = todo[at]
-    if (o === null || typeof o !== 'object') continue
-    if (ArrayBuffer.isView(o)) {
-      n += o.byteLength >>> 3
-      continue
-    }
-    try {
-      const keys = Array.isArray(o) ? undefined : Object.keys(o)
-      const { length } = keys ?? o
-      for (let i = 0, blanks = 0; i < length && blanks < 100; i++) {
-        // not o[key], which could run a getter
-        const v = Object.getOwnPropertyDescriptor(o, keys ? keys[i]! : i)?.value
-        if (v === undefined) blanks++
-        else if (typeof v === 'object' && !seen.has(v)) {
-          seen.add(v)
-          todo.push(v)
-        }
-        if (++n >= 1000) {
-          yield n
-          n = 0
-        }
-      }
-    } catch {} // a Proxy that won't say
-  }
-  yield n
-  return 0
-}
-
-// Start a call's own budget. The caller puts back what was there when it ends.
-const open = (data: any, opts: ValidateOptions | FilterOptions | ErrorHandler | undefined): void => {
-  const budget = typeof opts === 'object' ? opts?.budget : undefined
-  left = budget ?? BASE
-  source = budget == null ? data : FIXED
-  counter = undefined
-}
 
 // One-time cost nudge for the expensive union (`oneOf` can't short-circuit).
 // The message is generic advice, not node-specific, so it fires at most ONCE
@@ -833,30 +688,47 @@ const matchesType = (v: any, ty: string): boolean =>
 // to the type-based handling, unless there is no type to handle it: then the
 // enum decides, as const does.
 const pinRefusal = (v: any, s: any): string | undefined => {
-  if (s.const !== undefined && v !== s.const) return 'Const mismatch'
-  if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined)) {
-    work(s.enum.length >>> 3)
-    if (!s.enum.includes(v)) return 'Enum mismatch'
+  if (s.const !== undefined && !same(v, s.const)) return 'Const mismatch'
+  if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !listed(s.enum, v)) return 'Enum mismatch'
+}
+
+// The first of a node's type names that fits the value; '' if it names no type,
+// so anything fits; undefined if none fits. Entries that aren't text are ignored.
+const fittingType = (v: any, type: any): string | undefined => {
+  if (typeof type === 'string') return matchesType(v, type) ? type : undefined
+  if (!Array.isArray(type)) return ''
+  work(type.length)
+  let named = false
+  // counted: line above
+  for (const ty of type) {
+    if (typeof ty !== 'string') continue
+    if (matchesType(v, ty)) return ty
+    named = true
   }
+  return named ? undefined : ''
+}
+// Written out only for a caller who will see it: a list of a million names is
+// 9 MB of text, and a union would write it for every value it tries.
+const wrongType = (type: any, say: boolean): string => {
+  if (!say) return 'Wrong type'
+  // counted: fittingType charged for the list, and a call says this once
+  const names = [type].flat().filter((ty) => typeof ty === 'string' && ty !== 'null')
+  return `Expected ${names.length ? names.join(' | ') : 'null'}` // counted: line above
 }
 
 // Does a node's own type, or a cap on size, already refuse this value? Asked
 // before its anyOf/oneOf, whose branches may run a regex or a $predicate over
 // the whole of it: `{ maxLength: 254, anyOf: [{ pattern }, …] }` must not put
 // 40k characters to the patterns first. null and undefined are walk's business.
-const capRefusal = (v: any, s: any): string | undefined => {
+const capRefusal = (v: any, s: any, say: boolean): string | undefined => {
   if (v === null || v === undefined) return
-  if (s.type !== undefined) {
-    if (Array.isArray(s.type)) work(s.type.length)
-    const types = (Array.isArray(s.type) ? s.type : [s.type]).filter((ty: any) => typeof ty === 'string')
-    if (types.length && !types.some((ty: string) => matchesType(v, ty))) {
-      return `Expected ${types.filter((ty: string) => ty !== 'null').join(' | ') || 'null'}`
-    }
-  }
-  if (typeof v === 'string') return v.length > s.maxLength ? 'Len > max' : undefined
-  if (Array.isArray(v)) return v.length > s.maxItems ? 'Array too long' : undefined
-  if (typeof v === 'object' && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
-    return 'Too many props'
+  if (s.type !== undefined && fittingType(v, s.type) === undefined) return wrongType(s.type, say)
+  if (typeof v === 'string') {
+    if (s.maxLength !== undefined && v.length > limit(s.maxLength, -1)) return 'Len > max'
+  } else if (Array.isArray(v)) {
+    if (s.maxItems !== undefined && v.length > limit(s.maxItems, -1)) return 'Array too long'
+  } else if (typeof v === 'object') {
+    if (s.maxProperties !== undefined && ownKeys(v).length > limit(s.maxProperties, -1)) return 'Too many props'
   }
 }
 
@@ -884,6 +756,7 @@ const mapItems = (data: any[], fn: (item: any, i: number) => any): any[] => {
   const len = data.length
   let blanks = 0
   let ask = FIRST_ASK
+  // counted: an item costs `fn` a step. For blanks, `ask` settles it, below
   for (let i = 0; i < len; i++) {
     if (data[i] !== undefined || ++blanks < ask) continue
     work(100 + (ask >> 1))
@@ -891,15 +764,17 @@ const mapItems = (data: any[], fn: (item: any, i: number) => any): any[] => {
     const own = heldIndexes(data, i + 1, i + 1 - blanks)
     if (!own) continue
     work(own.length)
-    const out = Array.prototype.slice.call(data, 0, 0) // the kind of array `map` makes
+    chargeCollisions(own)
+    const out = Array.prototype.slice.call(data, 0, 0) // free: the kind of array `map` makes, empty
     // Node makes room for every place up to 32 million of them, 1 to 2 ns each,
     // and for none in a longer array
     if (len < 5e7) work(len >>> 5)
     out.length = len
+    // counted: four lines above `out`, and by `fn`
     for (const k of own) out[k] = fn(data[k], k)
     return out
   }
-  return data.map(fn)
+  return data.map(fn) // counted: `fn` takes a step
 }
 
 /**
@@ -948,17 +823,22 @@ export const enforcedSubschemas = (s: any): [string, any][] => {
   const kids: [string, any][] = []
   if (s == null || typeof s !== 'object') return kids
   if (s.properties && typeof s.properties === 'object') {
-    for (const k of Object.keys(s.properties)) kids.push([`properties.${k}`, s.properties[k]])
+    for (const k of keysOf(s.properties)) kids.push([`properties.${k}`, s.properties[k]])
   }
   if (s.items !== undefined) {
-    if (Array.isArray(s.items)) s.items.forEach((item: any, i: number) => kids.push([`items.${i}`, item]))
-    else kids.push(['items', s.items])
+    if (Array.isArray(s.items)) {
+      work(s.items.length)
+      s.items.forEach((item: any, i: number) => kids.push([`items.${i}`, item])) // counted: line above
+    } else kids.push(['items', s.items])
   }
   if (s.additionalProperties !== undefined && typeof s.additionalProperties === 'object') {
     kids.push(['additionalProperties', s.additionalProperties])
   }
+  // free: two of them
   for (const key of ['anyOf', 'oneOf'] as const) {
-    if (Array.isArray(s[key])) s[key].forEach((sub: any, i: number) => kids.push([`${key}.${i}`, sub]))
+    if (!Array.isArray(s[key])) continue
+    work(s[key].length)
+    s[key].forEach((sub: any, i: number) => kids.push([`${key}.${i}`, sub])) // counted: line above
   }
   return kids
 }
@@ -1038,10 +918,11 @@ export function validate(
  * @internal `validate` for an ALREADY-RESOLVED schema: no unwrap, so no
  * ambiguity refusal. The refusal is about what a CALLER handed `validate`;
  * once resolved, every node is a schema, and a `schema` key inside the tree is
- * just an unknown keyword — ignored like any other. Every internal re-entry
- * (union branches, filter's re-validation, a builder's own `.validate`,
- * `agentContract`, `checkExamples`) goes through here, or the root-only
- * refusal would fire at whichever depths happen to re-enter.
+ * just an unknown keyword — ignored like any other. Whatever starts a validation
+ * of its own (a builder's `.validate`, `M.func`, `agentContract`, `checkExamples`)
+ * goes through here, and gets its own work budget. Whatever is part of one (union
+ * branches, filter's re-validation) goes through `check` and shares it. With
+ * `validate` the root-only refusal would fire at whichever depths re-enter.
  */
 export function validateResolved(
   val: any,
@@ -1049,20 +930,17 @@ export function validateResolved(
   opts?: ValidateOptions | ErrorHandler,
   scope?: PredicateScope
 ): boolean {
-  const outer = left, outerSource = source, outerCounter = counter
-  open(val, opts)
+  open(val, typeof opts === 'object' ? opts?.budget : undefined)
   try {
     return check(val, schema, opts, scope)
   } catch (e) {
     if (e !== OUT) throw e
     const onError = typeof opts === 'function' ? opts : opts?.onError
-    if (scope) scope.refused ??= OUT.message // not judged, rather than refused
-    if (onError) onError('root', OUT.message)
+    if (scope) scope.refused ??= RAN_OUT // not judged, rather than refused
+    if (onError) onError('root', RAN_OUT)
     return false
   } finally {
-    left = outer
-    source = outerSource
-    counter = outerCounter
+    close()
   }
 }
 
@@ -1081,7 +959,7 @@ function check(
   const path: (string | number)[] = []
 
   const err = (msg: string) => {
-    if (onError) onError(path.join('.') || 'root', msg)
+    if (onError) onError(path.join('.') || 'root', msg) // free: once a call, and no longer than the way here
     return false
   }
 
@@ -1100,12 +978,13 @@ function check(
     }
 
     if (Array.isArray(s.anyOf) || Array.isArray(s.oneOf)) {
-      const refusal = capRefusal(v, s)
+      const refusal = capRefusal(v, s, onError !== undefined)
       if (refusal) return err(refusal)
     }
 
     if (Array.isArray(s.anyOf)) {
       let matched = false
+      // counted: check takes steps
       for (const sub of s.anyOf) {
         // branch trials keep strictness but stay silent — only the union as a
         // whole fails, so a passing branch never leaks sibling-branch errors
@@ -1127,6 +1006,7 @@ function check(
       // discriminated unions) unless warnings are silenced.
       warnExpensive()
       let matches = 0
+      // counted: check takes steps
       for (const sub of s.oneOf) {
         if (check(v, sub, { strict: fullScan }, scope)) {
           matches++
@@ -1138,87 +1018,61 @@ function check(
       // like anyOf, a constraint not the whole schema — siblings still apply
     }
 
-    // Handle null - check if schema expects null (type: 'null' without x-tjs-undefined)
-    if (v === null) {
-      const expectsNull = s.type === 'null' && !s['x-tjs-undefined']
-      const typeIncludesNull = Array.isArray(s.type) && s.type.includes('null')
-      return expectsNull || typeIncludesNull || !s.type || err('Expected value, got null')
-    }
-
-    // Handle undefined - check if schema expects undefined (type: 'null' with x-tjs-undefined)
-    if (v === undefined) {
-      const expectsUndefined = s.type === 'null' && s['x-tjs-undefined']
-      const typeIncludesNull = Array.isArray(s.type) && s.type.includes('null')
-      return expectsUndefined || typeIncludesNull || !s.type || err('Expected value, got undefined')
+    // null and undefined: the type decides, and with no type they pass.
+    // `x-tjs-undefined` turns `type: 'null'` into undefined; a list with 'null'
+    // in it takes both.
+    if (v === null || v === undefined) {
+      const { type } = s
+      if (Array.isArray(type)) work(type.length)
+      // counted: line above
+      const fits = Array.isArray(type) ? type.includes('null') : !type || (type === 'null' && !s['x-tjs-undefined'] === (v === null))
+      return fits || err(`Expected value, got ${v}`)
     }
 
     // Resolve the type against JSON Schema UNION semantics: a multi-type
-    // array (`['string','number']`) accepts a value matching ANY listed type
-    // (null is handled above). `t` becomes whichever listed type the value
-    // matches, so the object/array applicators and scalar constraints below
-    // apply to the branch that actually matched. Junk / non-string entries
-    // are ignored, never misread as "expect null".
-    let t: string | undefined
-    if (typeof s.type === 'string') {
-      // fast path: a single named type (no array allocation)
-      if (s.type === 'null') return err('Expected null') // v is non-null here
-      if (!matchesType(v, s.type)) return err(`Expected ${s.type}`)
-      t = s.type
-    } else if (Array.isArray(s.type)) {
-      work(s.type.length)
-      // union: accept a value matching ANY listed non-null type; junk / 'null'
-      // entries are skipped (null itself was handled by the early-outs above)
-      let hasNonNull = false
-      for (const ty of s.type) {
-        if (typeof ty !== 'string' || ty === 'null') continue
-        hasNonNull = true
-        if (matchesType(v, ty)) {
-          t = ty
-          break
-        }
-      }
-      if (hasNonNull && t === undefined) {
-        return err(
-          `Expected ${s.type.filter((e: any) => typeof e === 'string' && e !== 'null').join(' | ')}`
-        )
-      }
-      if (!hasNonNull && s.type.includes('null')) return err('Expected null')
-    }
-    // else: no enforceable type (absent, or all-junk array) → accept
+    // array (`['string','number']`) accepts a value matching ANY listed type.
+    // `t` becomes whichever listed type the value matches, so the object/array
+    // applicators and scalar constraints below apply to the branch that actually
+    // matched. '' or a list with no names: no enforceable type → accept.
+    const t = s.type === undefined ? '' : fittingType(v, s.type)
+    if (t === undefined) return err(wrongType(s.type, onError !== undefined))
 
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) return err('Expected finite number')
-      if (s.minimum !== undefined && v < s.minimum) return err('Value < min')
-      if (s.maximum !== undefined && v > s.maximum) return err('Value > max')
-      if (s.exclusiveMinimum !== undefined && v <= s.exclusiveMinimum)
+      if (s.minimum !== undefined && v < limit(s.minimum, Infinity)) return err('Value < min')
+      if (s.maximum !== undefined && v > limit(s.maximum, -Infinity)) return err('Value > max')
+      if (s.exclusiveMinimum !== undefined && v <= limit(s.exclusiveMinimum, Infinity))
         return err('Value <= exclusive min')
-      if (s.exclusiveMaximum !== undefined && v >= s.exclusiveMaximum)
+      if (s.exclusiveMaximum !== undefined && v >= limit(s.exclusiveMaximum, -Infinity))
         return err('Value >= exclusive max')
       if (s.multipleOf !== undefined) {
-        const remainder = Math.abs(v % s.multipleOf)
+        const step = Math.abs(limit(s.multipleOf, Infinity))
+        const remainder = Math.abs(v % step)
         const tolerance = 1e-10
-        if (remainder > tolerance && Math.abs(remainder - Math.abs(s.multipleOf)) > tolerance)
+        if (remainder > tolerance && step - remainder > tolerance)
           return err('Value not step')
       }
     }
     if (typeof v === 'string') {
-      if (s.minLength !== undefined && v.length < s.minLength)
+      if (s.minLength !== undefined && v.length < limit(s.minLength, Infinity))
         return err('Len < min')
-      if (s.maxLength !== undefined && v.length > s.maxLength)
+      if (s.maxLength !== undefined && v.length > limit(s.maxLength, -1))
         return err('Len > max')
-      if (s.pattern || s.format) work(v.length >>> 4)
       if (s.pattern) {
         // an invalid regex cannot prove the value valid — fail closed,
         // never throw (agentContract also refuses it at construction)
-        try {
-          if (!compilePattern(s.pattern, s.format === 'emoji').test(v))
-            return err('Pattern mismatch')
-        } catch {
-          return err('Invalid pattern')
+        const matched = matches(s.pattern, s.format === 'emoji', v)
+        if (matched === null) return err('Invalid pattern')
+        if (!matched) return err('Pattern mismatch')
+      }
+      if (s.format) {
+        if (typeof s.format !== 'string') return err('Invalid format')
+        const fits = FMT[s.format]
+        if (fits) {
+          work(FORMAT_STEPS + (v.length >>> 3))
+          if (!fits(v)) return err('Format invalid')
         }
       }
-      if (s.format && FMT[s.format] && !FMT[s.format]!(v))
-        return err('Format invalid')
     }
 
     // Per JSON Schema, object/array applicator keywords also apply to a
@@ -1250,13 +1104,19 @@ function check(
         // non-enumerable keys and the native call is far cheaper per key than
         // the `for..in` + `hasOwnProperty` loop it replaced.
         const c = ownKeys(v).length
-        if (max !== undefined && c > max) return err('Too many props')
-        if (min !== undefined && c < min) return err('Too few props')
+        if (max !== undefined && c > limit(max, -1)) return err('Too many props')
+        if (min !== undefined && c < limit(min, Infinity)) return err('Too few props')
       }
 
       if (s.required) {
-        work(s.required.length || 0) // not a list: the loop throws
-        for (const k of s.required) if (!hasOwn(v, k)) return err(`Missing ${k}`)
+        // anything but a list of names can't be satisfied
+        if (!Array.isArray(s.required)) return err('Invalid required')
+        work(s.required.length)
+        // counted: line above
+        for (const k of s.required) {
+          if (typeof k === 'object') return err('Invalid required')
+          if (!hasOwn(v, k)) return err(`Missing ${k}`)
+        }
       }
 
       if (s.additionalProperties === false) {
@@ -1267,22 +1127,17 @@ function check(
       }
 
       if (s.properties) {
-        let names = 0
-        for (const k in s.properties) {
-          names++
+        // counted: keysOf, for every name, since listing them comes first
+        for (const k of keysOf(s.properties)) {
           if (hasOwn(v, k)) {
             path.push(k)
             const val = readProp(v, k)
             if (val === UNREADABLE) return err(`Unreadable ${k}`)
             const ok = walk(val, s.properties[k])
             path.pop()
-            if (!ok) {
-              work(names)
-              return false
-            }
+            if (!ok) return false
           }
         }
-        work(names)
       }
       if (s.additionalProperties) {
         const keys: string[] = []
@@ -1292,6 +1147,7 @@ function check(
         }
         const len = keys.length
         const step = fullScan || len <= STRIDE ? 1 : Math.floor(len / STRIDE)
+        // counted: walk takes a step
         for (let i = 0; i < len; i += step) {
           const idx = step > 1 && i > len - 1 - step ? len - 1 : i
           const k = keys[idx]!
@@ -1308,12 +1164,13 @@ function check(
       // min/maxItems are NOT gated behind `items` — a bare
       // { type: 'array', minItems: 1 } must still refuse []
       const len = v.length
-      if (s.minItems !== undefined && len < s.minItems)
+      if (s.minItems !== undefined && len < limit(s.minItems, Infinity))
         return err('Array too short')
-      if (s.maxItems !== undefined && len > s.maxItems)
+      if (s.maxItems !== undefined && len > limit(s.maxItems, -1))
         return err('Array too long')
 
       if (Array.isArray(s.items)) {
+        // counted: walk takes a step
         for (let i = 0; i < s.items.length; i++) {
           path.push(i)
           if (!walk(v[i], s.items[i])) {
@@ -1328,6 +1185,7 @@ function check(
         let end = len
         let blanks = 0
         let ask = FIRST_ASK
+        // counted: walk takes a step. For blanks, `ask` settles it, below
         for (let i = 0; i < end; i += step) {
           const idx = own ? own[i]! : step > 1 && i > len - 1 - step ? len - 1 : i
           const item = v[idx]
@@ -1337,9 +1195,12 @@ function check(
             if (blanks === ask) {
               work(100 + (ask >> 1))
               ask *= 2
-              own = heldIndexes(v, idx + 1, idx + 1 - blanks)?.filter((k) => k > idx)
-              if (own) {
-                work((end = own.length))
+              const held = heldIndexes(v, idx + 1, idx + 1 - blanks)
+              if (held) {
+                work(held.length)
+                chargeCollisions(held)
+                own = held.filter((k) => k > idx) // counted: two lines above
+                end = own.length
                 i = -1
               }
             }
@@ -1420,18 +1281,15 @@ export function filter(
 
   // Strip first, then validate the stripped result — filter's job is to
   // remove extras, so they must not trip additionalProperties: false
-  const outer = left, outerSource = source, outerCounter = counter
-  open(data, opts)
+  open(data, typeof opts === 'object' ? opts?.budget : undefined)
   try {
     return filterResolved(data, schema, onError, fullScan, skipValidation)
   } catch (e) {
     if (e !== OUT) throw e
-    if (onError) onError('root', OUT.message)
-    return new Error(`root: ${OUT.message}`)
+    if (onError) onError('root', RAN_OUT)
+    return new Error(`root: ${RAN_OUT}`)
   } finally {
-    left = outer
-    source = outerSource
-    counter = outerCounter
+    close()
   }
 }
 
@@ -1514,6 +1372,7 @@ const keepOnce = (
   // outermost union first: its answer serves the most branches, and most keys
   // are found at once
   let at = 0
+  // counted: next line, and `kept` holds one for each union above
   while (at < kept.length && siblingNode(kept[at]!.rest, key) !== node) at++
   work(at + 1)
   const home = kept[at]
@@ -1542,7 +1401,7 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
   // filter's contract is data-or-Error
   if (schema === null || typeof schema !== 'object') return data
   // a merge stripSchema couldn't build (two unions met): shed only what a side forbids
-  if (schema instanceof Prune) return schema.sides.reduce((d, side) => pruneForbidden(d, side), data)
+  if (schema instanceof Prune) return schema.sides.reduce((d, side) => pruneForbidden(d, side), data) // free: two sides
 
   // Unions. Their SIBLING keywords are AND-ed with them, exactly as validate
   // applies them (properties / additionalProperties beside an anyOf still
@@ -1552,16 +1411,18 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
   // siblings (a key survives if either declares it — recursively, through
   // shared properties and items) and must validate against both.
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
-    const { anyOf, oneOf, ...siblings } = schema
+    const { anyOf, oneOf } = schema
     // fast path: a bare union has no siblings to merge or re-validate, so
     // each branch is used as-is (1.12.0's per-row cost) — `null` means none
-    const rest = keysOf(siblings).length ? siblings : null
+    let rest: any = null
+    for (const k of keysOf(schema)) if (k !== 'anyOf' && k !== 'oneOf') setKey((rest ??= {}), k, schema[k])
     // With both, anyOf is just another SIBLING of oneOf: each oneOf branch's
     // strip schema keeps the anyOf, so filterData recurses into it with the
     // oneOf branch merged in. Running them in sequence let anyOf shed keys
     // only the oneOf branch declares.
     if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials, kept)
+      // counted: by the loop above
+      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...rest, anyOf } : rest, fullScan, trials, kept)
     }
     return filterAnyOf(data, anyOf, rest, fullScan, trials, kept)
   }
@@ -1621,9 +1482,10 @@ function filterData(data: any, schema: any, fullScan: boolean, trials: Predicate
     if (!items) return data
     if (kept) return keepOnce(null, data, items, fullScan, trials, kept)
     // a tuple's items each have a schema of their own; otherwise all share one
-    return Array.isArray(items)
-      ? data.slice(0, items.length).map((item: any, i: number) => filterData(item, items[i], fullScan, trials))
-      : mapItems(data, (item) => filterData(item, items, fullScan, trials))
+    if (!Array.isArray(items)) return mapItems(data, (item) => filterData(item, items, fullScan, trials))
+    work(Math.min(items.length, data.length))
+    // counted: line above
+    return data.slice(0, items.length).map((item: any, i: number) => filterData(item, items[i], fullScan, trials))
   }
 
   return data
@@ -1674,10 +1536,10 @@ function stripSchema(rest: any, branch: any): any {
   const hasUnion = (x: any) => Array.isArray(x.anyOf) || Array.isArray(x.oneOf)
   if (hasUnion(rest) && hasUnion(branch)) return new Prune([rest, branch])
   work(4 + 2 * (keysOf(rest).length + keysOf(branch).length))
-  const out: any = { ...rest, ...branch }
+  const out: any = { ...rest, ...branch } // counted: line above
   if (rest.properties || branch.properties) {
     work(2 * (keysOf(rest.properties ?? {}).length + keysOf(branch.properties ?? {}).length))
-    const props: any = { ...rest.properties, ...branch.properties }
+    const props: any = { ...rest.properties, ...branch.properties } // counted: line above
     // a key BOTH declare merges recursively — otherwise the branch's node
     // replaces the sibling's wholesale and its nested keys are shed
     if (rest.properties && branch.properties) {
@@ -1685,6 +1547,7 @@ function stripSchema(rest: any, branch: any): any {
         if (hasOwn(rest.properties, k)) props[k] = stripSchema(rest.properties[k], branch.properties[k])
       }
     }
+    // free: two sides
     for (const side of [rest, branch]) {
       if (side.additionalProperties !== false) continue
       for (const k of keysOf(props)) if (!side.properties || !hasOwn(side.properties, k)) delete props[k]
@@ -1711,9 +1574,10 @@ function stripSchema(rest: any, branch: any): any {
 // reason in `trial`. Moving on to the next branch would shed this one's keys
 // as if it had said no.
 const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: PredicateScope): boolean => {
+  work(1)
   try {
     // the siblings' cheap checks first, since the branch may not be cheap
-    if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest))) return false
+    if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest, false))) return false
     const scope: PredicateScope = {}
     const ok =
       check(v, branch, { strict: fullScan }, scope) &&
@@ -1733,7 +1597,8 @@ function filterAnyOf(
   data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer: Kept[] = []
 ): any {
   work(outer.length)
-  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }]
+  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }] // counted: line above
+  // counted: stripSchema, filterData and fitsBoth
   for (const sub of branches) {
     const trial: PredicateScope = {}
     const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, kept)
@@ -1759,9 +1624,10 @@ function filterOneOf(
   data: any, branches: any[], rest: any, fullScan: boolean, trials: PredicateScope, outer: Kept[] = []
 ): any {
   work(outer.length)
-  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }]
+  const kept = rest === null ? undefined : [...outer, { rest, done: Object.create(null) }] // counted: line above
   const origMatches: any[] = []
   const unstripped: PredicateScope = {}
+  // counted: fitsBoth
   for (const sub of branches) {
     if (fitsBoth(data, rest, sub, fullScan, unstripped)) origMatches.push(sub)
     if (origMatches.length > 1) break // >1 ⇒ not oneOf-valid; result is fixed
@@ -1788,15 +1654,14 @@ function filterOneOf(
   const size = (x: any): number => {
     if (x === null || typeof x !== 'object') return 0
     let n = 0
-    for (const k in x) {
-      work(1)
-      if (hasOwn(x, k)) n += 1 + size((x as any)[k])
-    }
+    // counted: keysOf
+    for (const k of keysOf(x)) n += 1 + size(x[k])
     return n
   }
   let best: any = null
   let bestScore = -1
   let tie = false
+  // counted: filterData and fitsBoth
   for (const sub of branches) {
     const trial: PredicateScope = {}
     const candidate = filterData(data, stripSchema(rest, sub), fullScan, trial, kept)

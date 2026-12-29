@@ -32,6 +32,24 @@ const isFullDate = (v: string): boolean => {
 const RX_DATE_TIME =
   /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/
 
+// made on first use, so an engine without \p{…} can still load the library
+let rxEmoji: RegExp | undefined
+
+// A host with non-ASCII letters (or `xn--`, or %-escapes that may hide some) is
+// put through Unicode's rules for names, and those take quadratic time: 64,000
+// Chinese characters took Node 1.5 s, and 64,000 combining marks took Bun 1 s.
+// A name is 253 characters at most, so a longer one that needs those rules is
+// refused. Plain ASCII hosts are cheap at any length, and left alone. The parser
+// drops tabs and newlines wherever they are, so this must too.
+const RX_HOST = /^[\0- ]*(?:https?|wss?|ftp|file):[/\\]*([^/\\?#]*)/i
+const canHoldName = (v: string): boolean => {
+  if (v.length <= 253) return true
+  const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ''))?.[1]
+  if (!authority) return true
+  const host = authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '')
+  return host.length <= 253 || !/[^\0-\x7f]|%|xn--/i.test(host)
+}
+
 export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
   // no prototype: `format: 'toString'` is an unknown format, not a method
   __proto__: null as never,
@@ -55,6 +73,9 @@ export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
   uuid: (v) =>
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v),
   uri: (v) => {
+    if (!canHoldName(v)) return false
+    // where it exists: a URL that doesn't parse throws, 2 µs each on Node
+    if (URL.canParse) return URL.canParse(v)
     try {
       new URL(v)
       return true
@@ -86,29 +107,10 @@ export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
     const offset = (oh * 60 + om) * (m[5] === '-' ? -1 : 1)
     return ss === 60 && (hh * 60 + mm - offset + 1440) % 1440 === 1439
   },
-  emoji: (v) => new RegExp(RX_EMOJI_ATOM, 'u').test(v),
+  emoji: (v) => (rxEmoji ??= new RegExp(RX_EMOJI_ATOM, 'u')).test(v),
 }
 
 /** the formats `validate` actually enforces (and thus that inference may emit) */
 export const ENFORCED_FORMATS: ReadonlySet<string> = new Set(
   Object.keys(FORMAT_VALIDATORS)
 )
-
-// Compile `pattern` once and reuse it — the validator re-walks the same schema
-// node for every element of a large array, so compiling per value is pure
-// waste. Bounded so a stream of distinct runtime schemas (patterns off the
-// wire) can't grow it without limit; on overflow the cache simply resets.
-// Throws on an invalid pattern (never caches it) — callers decide fail-closed.
-const PATTERN_CACHE = new Map<string, RegExp>()
-const PATTERN_CACHE_MAX = 500
-export const compilePattern = (pattern: string, emoji: boolean): RegExp => {
-  const flags = emoji ? 'u' : ''
-  const key = flags + '\0' + pattern
-  let re = PATTERN_CACHE.get(key)
-  if (re === undefined) {
-    re = new RegExp(pattern, flags)
-    if (PATTERN_CACHE.size >= PATTERN_CACHE_MAX) PATTERN_CACHE.clear()
-    PATTERN_CACHE.set(key, re)
-  }
-  return re
-}

@@ -76,9 +76,10 @@ export class M<R extends Record<string, GuardedFunc<any, any>>> {
     if (unwrap(outputSchema) === AMBIGUOUS) throw new TypeError(`M.func output: ${AMBIGUOUS_MESSAGE}`)
     const wrapper = async (data: Infer<I>) => {
       // 1. Input Validation
-      const validIn = validateResolved(data, unwrap(inputSchema))
-      if (!validIn) {
-        throw new SchemaError('Input', 'Anonymous', ['Input schema mismatch'])
+      const reasons: string[] = []
+      const onError = (path: string, msg: string) => void reasons.push(`${path}: ${msg}`)
+      if (!validateResolved(data, unwrap(inputSchema), onError)) {
+        throw new SchemaError('Input', 'Anonymous', ['Input schema mismatch', ...reasons])
       }
 
       // 2. Execution with Timeout
@@ -100,9 +101,8 @@ export class M<R extends Record<string, GuardedFunc<any, any>>> {
       }
 
       // 3. Output Validation
-      const validOut = validateResolved(result, unwrap(outputSchema))
-      if (!validOut) {
-        throw new SchemaError('Output', 'Anonymous', ['Output schema mismatch'])
+      if (!validateResolved(result, unwrap(outputSchema), onError)) {
+        throw new SchemaError('Output', 'Anonymous', ['Output schema mismatch', ...reasons])
       }
 
       return result

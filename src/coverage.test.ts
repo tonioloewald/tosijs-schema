@@ -1890,6 +1890,42 @@ describe('sparse arrays cost what they hold, not what they claim (v1.16.1, board
 })
 
 // Any quicker way of listing keys has to keep all of these (board #6055)
+describe('format: uri', () => {
+  const uri = { type: 'string', format: 'uri' }
+  const cases: [string, boolean][] = [
+    ['https://example.com/a?b#c', true],
+    ['mailto:a@b.co', true],
+    ['nope', false],
+    ['http://', false],
+    ['http://b\u00fccher.example/', true],
+    // long, and plain: as ever
+    ['http://' + 'a'.repeat(300) + '/', true],
+    ['http://example.com/' + '\u4e00'.repeat(300), true],
+    ['http://example.com:80/' + 'a%20'.repeat(300), true],
+    ['http://' + '\u4e00'.repeat(300) + '@example.com/', true],
+    ['data:text/plain,' + '\u4e00'.repeat(300), true],
+    // a host that no name can be, however it is written
+    ['http://' + '\u4e00'.repeat(300) + '/', false],
+    ['http:\\\\' + '\u4e00'.repeat(300) + '\\', false],
+    ['  h\tttp:/\n/' + '\u4e00'.repeat(300) + ':80?', false],
+    ['http://user:pass@' + '\u4e00'.repeat(300) + '#', false],
+    ['http://' + '%e4%b8%80'.repeat(100) + '/', false],
+    ['http://xn--' + 'a9'.repeat(150) + '/', false],
+  ]
+  test('a host name has a longest length, and nothing else changed', () => {
+    for (const [url, fits] of cases) expect([url, validate(url, uri)]).toEqual([url, fits])
+  })
+  test('the same where there is no URL.canParse', () => {
+    const { canParse } = URL
+    try {
+      ;(URL as any).canParse = undefined
+      for (const [url, fits] of cases) expect([url, validate(url, uri)]).toEqual([url, fits])
+    } finally {
+      URL.canParse = canParse
+    }
+  })
+})
+
 describe('listing the keys of a live object', () => {
   test('a hidden property is refused and counted', () => {
     const hidden = (o: object) => Object.defineProperty(o, 'secret', { value: 1, enumerable: false })

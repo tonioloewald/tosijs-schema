@@ -136,10 +136,10 @@ z.object({ email: z.string().email(), age: z.number().int().min(0) })
 | Output | Native JSON Schema | Proprietary | Native JSON Schema |
 | JSON Schema spec | Practical subset | N/A (not JSON Schema) | Draft 2020-12 compliant |
 | Syntax | `s.email` | `z.string().email()` | `Type.String({ format: 'email' })` |
-| Bundle | ~12kB (or ~2kB, `/infer` only) | ~14kB | ~64kB |
+| Bundle | ~13kB (or ~2kB, `/infer` only) | ~14kB | ~64kB |
 | Schema objects | Plain JSON (~200B) | Class instances (~3-5KB) | JSON Schema objects |
 | Runtime deps | 0 | 0 | 0 |
-| Performance | About as fast as Zod, or a little faster; sampling is opt-in | O(n) | JIT compiled (~32x faster than ours) |
+| Performance | About as fast as Zod, or a little faster; sampling is opt-in | O(n) | JIT compiled (~40x faster than ours) |
 | Runtime schemas | **Yes (direct)** | No | Yes (with preprocessing) |
 | Uses `eval` / `new Function()` | No | No | Optional (JIT compiler) |
 | Test coverage | ~97% (covers YOUR schemas) | Battle-tested | Battle-tested |
@@ -166,7 +166,7 @@ compiled.Check(data)
 
 **Runtime schema benchmark (100k items, one cold run, every item checked):**
 ```
-tosijs (direct):     40ms    ← zero preprocessing
+tosijs (direct):     44ms    ← zero preprocessing
 TypeBox (interp):    17ms    after 0.3ms of Kind injection
 TypeBox (JIT):       1.8ms   after 0.6ms of injection + compile (needs new Function)
 Zod:                 not possible
@@ -177,9 +177,9 @@ tosijs-schema's advantage here is that there is nothing to prepare and no `eval`
 **A schema from someone you don't trust is input too.** `validate` never runs code from a schema (a `$predicate` runs only if the evaluator you registered agrees to), but two things can still hurt you:
 
 - **`pattern` is a regular expression that runs on your thread.** A hostile one, such as `^(a+)+$`, can take exponential time on a short string, and JavaScript can't interrupt it. Neither the pattern nor the data is sandboxed.
-- **A malformed schema (`{ required: 5 }`, `{ anyOf: [null] }`) can make `validate` throw** rather than answer. Nothing is wrongly accepted, but wrap the call, or check the schema with `unenforcedKeywords()` or `agentContract` first; both name malformed keywords.
+- **A malformed schema (`{ anyOf: [null] }`, `{ items: null }`) can make `validate` throw** rather than answer. Nothing is wrongly accepted, but wrap the call, or check the schema with `unenforcedKeywords()` or `agentContract` first; both name malformed keywords.
 
-A schema can also be built to take very long, with nested unions or thousands of branches. Every call has a [work budget](#work-budget-budget), so that ends in a refusal. Set a small one for schemas from strangers.
+A schema can also be built to take very long, with nested unions or thousands of branches. Every call has a [work budget](#work-budget), so that ends in a refusal. Set a small one for schemas from strangers.
 
 This matters for:
 - **Dynamic systems** where schemas are stored in databases or config
@@ -190,7 +190,7 @@ This matters for:
 
 ### JSON Schema Coverage
 
-tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~12kB bundle (tree-shakeable — see below) vs spec compliance.
+tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~13kB bundle (tree-shakeable — see below) vs spec compliance.
 
 **Supported:** `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf` (unions), `oneOf` (exactly-one), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `additionalProperties`, `format` (`email`, `uuid`, `uri`, `ipv4`, `date`, `date-time` — RFC 3339, `emoji`), boolean schemas (`true`/`false`), `$predicate` (with a registered evaluator), `default`, `title`, `description`
 
@@ -225,7 +225,7 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - You have a fixed set of schemas known at startup (compile once, validate millions)
 - You need maximum validation throughput (high-traffic APIs, real-time pipelines)
 - You're building with Fastify or Elysia (native TypeBox support)
-- Bundle size isn't a primary concern (~64kB vs ~12kB)
+- Bundle size isn't a primary concern (~64kB vs ~13kB)
 - Note: JIT mode uses `new Function()`, but interpreted mode (`Value.Check()`) works in CSP environments at ~18x slower
 
 ### When to Use tosijs-schema
@@ -301,7 +301,7 @@ filter(data, schema)   // the stripped data, or an Error
 
 Both check every item, so they take time proportional to the size of the data. `maxProperties` and the other counts are always enforced, and `type`, `maxLength`, `maxItems` and `maxProperties` are checked before a node's `anyOf`/`oneOf`, so they cap what its branches have to do.
 
-### Work budget: `{ budget }`
+### Work budget
 
 ```typescript
 validate(data, schema, { budget: 1_000_000 }) // about 10 to 40 ms
@@ -309,13 +309,13 @@ validate(data, schema, { budget: 1_000_000 }) // about 10 to 40 ms
 
 Every call counts its work, and one that runs out **fails**: `validate` answers `false`, `filter` an `Error`, and the reason is `ran out of its work budget`. A step is about one value put to one schema node, 5 to 40 ns.
 
-You don't have to set one. The built-in budget is 100 million steps, up to a few seconds, plus 2,000 for each value in the data, so large ordinary data passes. For data or schemas from strangers, set your own: it is a fixed number, whatever the size of the data. `Infinity` is no limit.
+You don't have to set one. The built-in budget is 100 million steps, up to a few seconds, plus 2,000 for each value in the data, so large ordinary data passes. For data or schemas from strangers, set your own: it is a fixed number, whatever the size of the data. `Infinity` is no limit. Anything that isn't a number above 0 fails every call, and `agentContract` throws when you build it.
 
 It can't stop these:
 - **a `pattern` that backtracks**, or a `$predicate` once it runs. For a pattern from a stranger, see [above](#runtime-schema-support).
-- **one huge object with number keys chosen to share a hash, on Node:** about 3 seconds per megabyte. Limit the size of the messages you accept. A message with many such objects is stopped.
+- **one huge object with number keys chosen to share a hash, on Node:** 3 seconds for 1 MB, about a minute for 7 MB. Limit the size of the messages you accept. A message with many such objects is stopped.
 
-`M.func` and `contractValidator` always use the built-in budget. `inferSchema` and `diff` have none.
+`M.func` and `contractValidator` always use the built-in budget. The gates and `unenforcedKeywords` check the schema itself on one that grows with the schema, and refuse a schema that runs out of it. `inferSchema` and `diff` have none, and `checkExamples` has one for each example: use those three on your own schemas.
 
 ### Sampling large, trusted data: `{ strict: false }`
 
@@ -402,15 +402,15 @@ Import only what you use. The package is `sideEffects: false` and each concern i
 
 | You import | Pulls in | gzipped |
 | --- | --- | --- |
-| `inferSchema` (from `tosijs-schema/infer`) | just inference | **~2.0 kB** |
-| `validate` | the validator | ~5.3 kB |
-| `s` (builder) | builder + validator | ~5.2 kB |
-| `filter` | validator + filter | ~7.0 kB |
-| `diff` | validator + schema diff | ~5.6 kB |
-| `agentContract` | validator + contract layer | ~8.0 kB |
-| everything | the whole library | ~12.5 kB |
+| `inferSchema` (from `tosijs-schema/infer`) | just inference | **~2.1 kB** |
+| `validate` | the validator | ~6.0 kB |
+| `s` (builder) | builder + validator | ~5.9 kB |
+| `filter` | validator + filter | ~7.7 kB |
+| `diff` | validator + schema diff | ~6.3 kB |
+| `agentContract` | validator + contract layer | ~9.0 kB |
+| everything | the whole library | ~13.4 kB |
 
-`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~2.0 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 5.2–8.0 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
+`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~2.1 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 5.9–9.0 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
 
 ## Agent Contracts
 
@@ -475,7 +475,7 @@ Through 1.13.0 the matcher was a string-prefix test, and a respelled multi-segme
 - **Send one proposal per transaction, not one per path.** A surface that applies N field writes to one root and checks each one separately pays O(N × root size) to say the same thing N times. Assemble the new root once, then `check` it once.
 - **Contract fine-grained roots.** `app.order` is cheaper to judge per write than `app`, and a huge root that rarely changes as a whole is the case `{ strict: false }` exists for (sampled validation: 97–145 items checked however long the collection, at the cost of exhaustiveness).
 
-Each check has a [work budget](#work-budget-budget). Set your own with `agentContract(schemas, { budget: 1_000_000 })`; a write that runs out of it is refused. `contractValidator` uses the built-in one.
+Each check has a [work budget](#work-budget). Set your own with `agentContract(schemas, { budget: 1_000_000 })`; a write that runs out of it is refused. `contractValidator` uses the built-in one.
 
 **`describe()` output carries this library's extension keys.** The plain-JSON contract keeps `$predicate`, `$counterexamples`, `$inferred` and any `x-*` keys, so a remote reader sees everything the gate enforces. Most JSON Schema tools ignore unknown keywords, but Ajv's default `strict` mode throws on them. Construct it with `new Ajv({ strict: false })` (or `strictSchema: false`), or strip `$`-prefixed keys before handing the contract to a strict validator. Stripping `$predicate` means that validator won't enforce what the gate does.
 
@@ -508,7 +508,7 @@ Two conventions make a contract self-proving:
 - **`examples`** (standard keyword) — values the schema must accept
 - **`$counterexamples`** (our convention) — values it must refuse; a gate that never says no isn't a gate
 
-`checkExamples(schema)` lints the whole schema tree at definition time: every example must pass its own node, every counterexample must fail. It returns findings (empty = the spec doesn't lie); an entry that passes structurally but sits under a `$predicate` with no evaluator registered, or whose evaluator says it did not judge it (`scope.refused`), is reported as `unverifiable`.
+`checkExamples(schema)` lints the whole schema tree at definition time: every example must pass its own node, every counterexample must fail. It returns findings (empty = the spec doesn't lie); an entry that passes structurally but sits under a `$predicate` with no evaluator registered, or whose evaluator says it did not judge it (`scope.refused`), or whose check ran out of its [work budget](#work-budget), is reported as `unverifiable`.
 
 ### `$predicate`: computed checks
 
@@ -594,18 +594,18 @@ No `zod-to-json-schema`. No conversion artifacts. Fewer tokens.
 
 ```
 [Array 1M items]                        Hot JIT
-  tosijs (default):    118ms            (1.2x vs Zod)
+  tosijs (default):    152ms            (1.0x vs Zod)
   tosijs (sampling):   0.05ms           (checks 98 items, not 1M)
-  TypeBox (JIT):       3.6ms            (39x vs Zod)
-  TypeBox (interp):    88ms             (1.6x vs Zod)
-  Zod:                 142ms
+  TypeBox (JIT):       3.9ms            (40x vs Zod)
+  TypeBox (interp):    93ms             (1.7x vs Zod)
+  Zod:                 156ms
 
 [Dict 100k keys]                        Hot JIT
-  tosijs (default):    17ms             (1.6x vs Zod)
-  tosijs (sampling):   1.7ms            (checks 98 values, not 100k)
-  TypeBox (JIT):       4.5ms            (6x vs Zod)
-  TypeBox (interp):    12ms             (2.2x vs Zod)
-  Zod:                 27ms
+  tosijs (default):    20ms             (1.4x vs Zod)
+  tosijs (sampling):   1.8ms            (checks 98 values, not 100k)
+  TypeBox (JIT):       4.6ms            (6x vs Zod)
+  TypeBox (interp):    13ms             (2.2x vs Zod)
+  Zod:                 29ms
 ```
 
 Measured with `bun bench.ts` on Bun 1.4.2, Zod 4.6.7 and TypeBox 0.34.52 (December 2026). Earlier versions of this table had a full scan at 2x Zod's speed, against an older Zod.
@@ -645,16 +645,17 @@ Pin an exact version (or use a lockfile) if you cannot absorb a validation chang
 ```
 File             | % Funcs | % Lines | Uncovered Line #s
 -----------------|---------|---------|-------------------
-All files        |   99.85 |   99.89 |
+All files        |   99.85 |   99.74 |
+ src/budget.ts   |  100.00 |   98.90 | 285-286
  src/contract.ts |  100.00 |  100.00 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   99.08 |   99.35 | 431-437
+ src/schema.ts   |   98.98 |   99.28 | 431-437
  src/sparse.ts   |  100.00 |  100.00 |
 ```
 
-531 tests, 5395 assertions.
+606 tests, 5806 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

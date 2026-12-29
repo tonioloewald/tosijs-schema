@@ -19,7 +19,7 @@ import {
   type PredicateScope,
   type Budget,
 } from './schema.js'
-import { compilePattern } from './formats.js'
+import { OUT, RAN_OUT, close, keysOf, listed, matches, open, work } from './budget.js'
 
 /**
  * Supplied by the surface when a write lands at or under a contracted root:
@@ -234,13 +234,14 @@ const isNonPrimitive = (x: any) => x !== null && typeof x === 'object'
  * and a gate must not advertise a keyword that refuses nothing.
  * (exported for drift tests)
  */
+// counted: findUnenforced charges for the lists these read
 export const KEYWORD_SHAPES: [string, (v: any) => boolean, string][] = [
   [
     'type',
     (v) =>
-      typeof v === 'string' ||
+      (typeof v === 'string' && v !== '') ||
       (Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string')),
-    'a string or a non-empty array of strings; an empty one accepts everything',
+    'a non-empty string or a non-empty array of strings; an empty one lets things in',
   ],
   ['anyOf', Array.isArray, 'an array'],
   ['oneOf', Array.isArray, 'an array'],
@@ -329,49 +330,102 @@ const TYPE_DEPENDENT_KEYWORDS = [
  * `enum` and the unions decide about null; every other keyword skips it.
  */
 type NullWay = 'no' | 'named' | 'unnamed'
-const nullWay = (s: any): NullWay => {
+const nullWay = (s: any, known: Map<any, NullWay>): NullWay => {
   if (s === false) return 'no'
   if (s === null || typeof s !== 'object') return 'unnamed' // true, or not a schema (reported by itself)
+  // once per node: every node above it that has a $predicate asks again
+  const before = known.get(s)
+  if (before) return before
+  known.set(s, 'no') // for one that holds itself, which is reported
   const ways: NullWay[] = []
-  if (s.type !== undefined) ways.push([s.type].flat().includes('null') ? 'named' : 'no')
+  if (Array.isArray(s.type)) ways.push(listed(s.type, 'null') ? 'named' : 'no')
+  // validate takes a type of '' for no type. Marked, 'null' means undefined.
+  else if (s.type) ways.push(s.type === 'null' && !s['x-tjs-undefined'] ? 'named' : 'no')
   if (s.const !== undefined) ways.push(s.const === null ? 'named' : 'no')
-  if (Array.isArray(s.enum)) ways.push(s.enum.includes(null) ? 'named' : 'no')
+  if (Array.isArray(s.enum)) ways.push(listed(s.enum, null) ? 'named' : 'no')
+  // free: two of them
   for (const union of [s.anyOf, s.oneOf]) {
     if (!Array.isArray(union)) continue
-    const open = union.map(nullWay).filter((way) => way !== 'no')
+    work(union.length)
+    let fits = 0
+    let named = false
+    // counted: line above the last two
+    for (const branch of union) {
+      const way = nullWay(branch, known)
+      if (way !== 'no') fits++
+      if (way === 'named') named = true
+    }
     // null fits two branches of a oneOf: refused
-    if (open.length === 0 || (union === s.oneOf && open.length > 1)) ways.push('no')
-    else ways.push(open.includes('named') ? 'named' : 'unnamed')
+    if (fits === 0 || (union === s.oneOf && fits > 1)) ways.push('no')
+    else ways.push(named ? 'named' : 'unnamed')
   }
-  return ways.includes('no') ? 'no' : ways.includes('named') ? 'named' : 'unnamed'
+  const way = ways.includes('no') ? 'no' : ways.includes('named') ? 'named' : 'unnamed' // free: five at most
+  known.set(s, way)
+  return way
 }
 
-/** paths of anything in a schema tree a gate could advertise but validate would not enforce */
-const unenforced = (s: any, at = 'root'): string[] => {
-  // boolean schemas are fully enforced (true accepts all, false refuses all)
-  if (s === true || s === false) return []
-  if (s == null || typeof s !== 'object' || Array.isArray(s)) {
-    return [`${at} (not a schema)`]
-  }
+/**
+ * Paths of anything in a schema tree a gate could advertise but validate would
+ * not enforce. The schema may be a stranger's, so this has a budget too, which
+ * grows with the schema. A node used in several places is walked again only if
+ * it has something to report.
+ */
+const unenforced = (schema: any): string[] => {
   const found: string[] = []
-  for (const key of Object.keys(s)) {
+  open(schema, undefined)
+  try {
+    findUnenforced(schema, 'root', found, { done: new Map(), nulls: new Map() })
+  } catch (e) {
+    // nested past the stack, or a getter that throws
+    found.push(`root (${e === OUT ? `checking the schema ${RAN_OUT}` : `internal validation error: ${thrownReason(e)}`})`)
+  } finally {
+    close()
+  }
+  return found
+}
+interface Walked {
+  /** meeting a node while it is still being walked means it holds itself */
+  done: Map<any, 'walking' | 'clean' | 'reported'>
+  nulls: Map<any, NullWay>
+}
+const findUnenforced = (s: any, at: string, found: string[], walked: Walked): void => {
+  // boolean schemas are fully enforced (true accepts all, false refuses all)
+  if (s === true || s === false) return
+  const report = (what: string) => {
+    work(4 * at.length) // callers join them into one message, and a path can be long
+    found.push(at + what)
+  }
+  if (s == null || typeof s !== 'object' || Array.isArray(s)) return report(' (not a schema)')
+  const done = walked.done.get(s)
+  if (done === 'walking') return report(' (holds itself, so it is not JSON)')
+  if (done === 'clean') return
+  walked.done.set(s, 'walking')
+  const before = found.length
+  const keys = keysOf(s)
+  // counted: line above
+  for (const key of keys) {
     if (
       !ENFORCED_KEYWORDS.has(key) &&
       !ANNOTATION_KEYWORDS.has(key) &&
       !key.startsWith('x-')
     ) {
-      found.push(`${at}.${key}`)
+      report(`.${key}`)
     }
   }
   // validate reads a keyword that is present but undefined as absent
-  for (const key of Object.keys(s)) {
+  // counted: as the last loop
+  for (const key of keys) {
     if (s[key] === undefined && ENFORCED_KEYWORDS.has(key)) {
-      found.push(`${at}.${key} (is undefined, so it enforces nothing)`)
+      report(`.${key} (is undefined, so it enforces nothing)`)
     }
   }
+  // each of these is read a few times below, `type` up to 17 times
+  // free: three of them
+  for (const list of [s.type, s.required, s.enum]) if (Array.isArray(list)) work(list.length)
+  // counted: line above. About 20 of them
   for (const [key, wellFormed, expected] of KEYWORD_SHAPES) {
     if (s[key] !== undefined && !wellFormed(s[key])) {
-      found.push(`${at}.${key} (must be ${expected})`)
+      report(`.${key} (must be ${expected})`)
     }
   }
   // typeless constraints: per JSON Schema, applicators/constraints only apply
@@ -385,74 +439,64 @@ const unenforced = (s: any, at = 'root'): string[] => {
     s.anyOf === undefined &&
     s.oneOf === undefined
   ) {
-    const dark = TYPE_DEPENDENT_KEYWORDS.filter((key) => s[key] !== undefined)
+    const dark = TYPE_DEPENDENT_KEYWORDS.filter((key) => s[key] !== undefined) // free: 18 of them
     if (dark.length > 0) {
-      found.push(
-        `${at} (constraints without a type — null/undefined and mismatched ` +
-          `primitives bypass ${dark.join('/')}; add an explicit type)`
+      report(
+        ` (constraints without a type — null/undefined and mismatched ` +
+          `primitives bypass ${dark.join('/')}; add an explicit type)` // free: 18 at most
       )
     }
-  } else if (s.$predicate !== undefined && nullWay(s) === 'unnamed') {
+  } else if (s.$predicate !== undefined && nullWay(s, walked.nulls) === 'unnamed') {
     // the evaluator is never asked about null, so whoever sends null skips it
-    found.push(
-      `${at}.$predicate (null gets in without being asked, though the schema ` +
+    report(
+      `.$predicate (null gets in without being asked, though the schema ` +
         `never says null is allowed; add an explicit type, or name null)`
     )
   }
   // cross-type dead constraints: minLength on a number, minimum on a string…
   // advertised in describe() but validate never consults them
-  const declaredTypes: string[] | null =
-    typeof s.type === 'string'
-      ? [s.type]
-      : Array.isArray(s.type) && s.type.every((x: any) => typeof x === 'string')
-        ? s.type
-        : null
-  if (declaredTypes) {
+  const types: any[] = Array.isArray(s.type) ? s.type : [s.type]
+  // counted: with the shapes
+  if (types.every((ty) => typeof ty === 'string')) {
+    const named = JSON.stringify(types.length > 9 ? [...types.slice(0, 9), '…'] : s.type) // free: nine names
+    // free: 17 of them
     for (const [key, domain] of CONSTRAINT_DOMAINS) {
-      if (
-        s[key] !== undefined &&
-        !declaredTypes.some((entry) => domain.includes(entry))
-      ) {
-        found.push(
-          `${at}.${key} (never applies to type ${JSON.stringify(s.type)})`
-        )
+      // counted: with the shapes
+      if (s[key] !== undefined && !types.some((entry) => domain.includes(entry))) {
+        report(`.${key} (never applies to type ${named})`)
       }
     }
   }
   // value-level holes in otherwise-enforced keywords:
   // format is an annotation for values outside ENFORCED_FORMATS
   if (typeof s.format === 'string' && !ENFORCED_FORMATS.has(s.format)) {
-    found.push(`${at}.format:'${s.format}'`)
+    report(`.format:'${s.format}'`)
   }
   // an invalid pattern regex cannot enforce anything (validate fails closed
   // on it, which would refuse every string — surface it at construction)
-  if (typeof s.pattern === 'string') {
-    try {
-      compilePattern(s.pattern, s.format === 'emoji')
-    } catch {
-      found.push(`${at}.pattern (invalid regex)`)
-    }
+  if (typeof s.pattern === 'string' && matches(s.pattern, s.format === 'emoji', '') === null) {
+    report('.pattern (invalid regex)')
   }
   // tuple-form items: validate walks only the declared positions, so extra
   // trailing items pass unless maxItems caps the tuple exactly
   if (Array.isArray(s.items) && s.maxItems !== s.items.length) {
-    found.push(`${at}.items (tuple without maxItems: ${s.items.length})`)
+    report(`.items (tuple without maxItems: ${s.items.length})`)
   }
   // const/enum compare with ===/includes — non-primitive members can never
   // match, so the gate would refuse everything
   if (isNonPrimitive(s.const)) {
-    found.push(`${at}.const (non-primitive; === comparison never matches)`)
+    report(`.const (non-primitive; === comparison never matches)`)
   }
+  // counted: with the shapes
   if (Array.isArray(s.enum) && s.enum.some(isNonPrimitive)) {
-    found.push(`${at}.enum (non-primitive member never matches)`)
+    report(`.enum (non-primitive member never matches)`)
   }
   // multi-type arrays (`['string','number']`) are enforced with union
   // semantics since 1.6.0 — a value matching any listed type passes — so
   // they no longer fail open and are legal in a gate schema.
-  for (const [segment, kid] of enforcedSubschemas(s)) {
-    found.push(...unenforced(kid, `${at}.${segment}`))
-  }
-  return found
+  // counted: enforcedSubschemas
+  for (const [segment, kid] of enforcedSubschemas(s)) findUnenforced(kid, `${at}.${segment}`, found, walked)
+  walked.done.set(s, found.length === before ? 'clean' : 'reported')
 }
 
 /**
@@ -461,7 +505,8 @@ const unenforced = (s: any, at = 'root'): string[] => {
  * `$ref`, `if`/`then`, `patternProperties`, …), a `format` outside
  * `ENFORCED_FORMATS`, an invalid `pattern`, a non-primitive `const`/`enum`, a
  * constraint without a `type`, and so on — each as a `root.path.keyword` string. Empty
- * means the schema is fully within the enforced subset.
+ * means the schema is fully within the enforced subset. A schema that takes too
+ * long to check says so in the list, so it is never empty for one.
  *
  * This is the honest counterpart to `validate` returning a boolean: `validate`
  * silently ignores what it can't check, so a consumer (a schema-driven form, a
@@ -486,7 +531,7 @@ const judge = (value: unknown, schema: JSONSchema | boolean, strict: boolean, bu
         strict,
         budget,
         onError: (errAt, msg) => void reasons.push(`${errAt}: ${msg}`),
-      }) || reasons.join('; ')
+      }) || reasons.join('; ') // free: validate says one thing, then stops
     )
   } catch (e) {
     return `internal validation error: ${thrownReason(e)}`
@@ -513,7 +558,7 @@ export const contractValidator = (value: unknown, schema: SchemaLike): true | Er
     const plain = toPlain(schema)
     const dead = unenforced(plain)
     if (dead.length > 0) {
-      return new Error(`schema uses keyword(s) validate does not enforce — ${dead.join(', ')}`)
+      return new Error(`schema uses keyword(s) validate does not enforce — ${dead.join(', ')}`) // counted: `report`
     }
     if (hasPredicate(plain) && getPredicateEvaluator() == null) {
       return new Error('schema carries a $predicate but no evaluator is registered')
@@ -815,11 +860,13 @@ const subschemas = (s: any): [string, any][] => {
  * lint tree here reported unverifiable for counterexamples that are accepted
  * whatever any evaluator says.
  */
-const hasPredicate = (s: any): boolean =>
-  s != null &&
-  typeof s === 'object' &&
-  (typeof s.$predicate === 'string' ||
-    enforcedSubschemas(s).some(([, kid]) => hasPredicate(kid)))
+// free: each node once, and the gates have walked it before, on a budget
+const hasPredicate = (s: any, seen = new Set<any>()): boolean => {
+  if (s == null || typeof s !== 'object' || seen.has(s)) return false
+  seen.add(s)
+  // free: as above
+  return typeof s.$predicate === 'string' || enforcedSubschemas(s).some(([, kid]) => hasPredicate(kid, seen))
+}
 
 /**
  * Lint a schema's own example data, recursively: every `examples` entry must

@@ -7,8 +7,7 @@ import {
   s,
   type PredicateEvaluator,
   type PredicateScope,
-  type JSONSchema,
-} from './schema'
+  type JSONSchema, setWarnings } from './schema'
 import { agentContract, checkExamples, contractValidator, unenforcedKeywords } from './contract'
 import { standInEvaluator } from './test-helpers'
 
@@ -453,6 +452,58 @@ describe('null and undefined are the type\'s business, never the predicate\'s (b
       }
     })
   }
+  // s.undefined is `type: 'null'` with a mark, and does not let null in
+  test('an s.undefined branch is not one that names null', () => {
+    const schema: any = { ...s.union([s.string, s.undefined, s.any] as any).schema, ...P }
+    expect(unenforcedKeywords(schema).join()).toContain('null gets in')
+    expect(contractValidator(null, schema)).toBeInstanceOf(Error)
+    expect(contractValidator(null, { type: '', ...P } as any)).toBeInstanceOf(Error)
+    expect(contractValidator(null, { anyOf: [STR, { type: '' }], ...P } as any)).toBeInstanceOf(Error)
+  })
+  test('over random schemas, the lint reports null exactly when validate lets it in unnamed', () => {
+    let seed = 11
+    const below = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      const mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      return ((mixed ^ (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ (mixed >>> 14)) >>> 0) % n
+    }
+    const TYPES = ['string', 'null', ['string', 'null'], ['string', 'number'], 'object']
+    const make = (depth: number): any => {
+      const kind = below(depth ? 12 : 7)
+      if (kind === 0) return true
+      if (kind === 1) return below(2) ? {} : { title: 'anything' }
+      if (kind === 2) return { type: 'null', 'x-tjs-undefined': true }
+      if (kind === 3) return { enum: below(2) ? ['a', null] : ['a'] }
+      if (kind === 4) return { const: below(2) ? null : 'a' }
+      if (kind < 7) return { type: TYPES[below(5)] }
+      const branches = () => Array.from({ length: 1 + below(3) }, () => make(depth - 1))
+      return {
+        ...(kind !== 7 && { anyOf: branches() }),
+        ...((kind === 7 || kind === 8) && { oneOf: branches() }),
+        ...(kind === 9 && { type: TYPES[below(5)] }),
+        ...(kind === 10 && { enum: ['a', null] }),
+      }
+    }
+    // null gets in, and something it gets in by says null
+    const named = (schema: any): boolean =>
+      typeof schema === 'object' &&
+      validate(null, schema) &&
+      (['type', 'const', 'enum'].some((key) => key in schema && validate(null, { [key]: schema[key] })) ||
+        [...(schema.anyOf ?? []), ...(schema.oneOf ?? [])].some(named))
+    const seen = { reported: 0, named: 0, refused: 0 }
+    setWarnings(false)
+    for (let i = 0; i < 20_000; i++) {
+      const schema = { ...make(3), ...P }
+      if (Object.keys(schema).length < 2 || 'title' in schema) continue // no type at all: reported as that
+      const reported = unenforcedKeywords(schema).some((found) => found.startsWith('root.$predicate (null'))
+      const { $predicate, ...rest } = schema as any
+      const getsIn = validate(null, rest)
+      if (reported !== (getsIn && !named(rest))) throw new Error(`${reported ? 'reported' : 'not reported'}: ${JSON.stringify(schema)}`)
+      seen[reported ? 'reported' : getsIn ? 'named' : 'refused']++
+    }
+    setWarnings(true)
+    for (const count of Object.values(seen)) expect(count).toBeGreaterThan(500) // all three ways
+  })
   test('an accidental way in is real: validate accepts null unasked', () => {
     const prev = setPredicateEvaluator(never)
     try {

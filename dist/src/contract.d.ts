@@ -103,7 +103,8 @@ export declare const CONSTRAINT_DOMAINS: [string, string[]][];
  * `$ref`, `if`/`then`, `patternProperties`, …), a `format` outside
  * `ENFORCED_FORMATS`, an invalid `pattern`, a non-primitive `const`/`enum`, a
  * constraint without a `type`, and so on — each as a `root.path.keyword` string. Empty
- * means the schema is fully within the enforced subset.
+ * means the schema is fully within the enforced subset. A schema that takes too
+ * long to check says so in the list, so it is never empty for one.
  *
  * This is the honest counterpart to `validate` returning a boolean: `validate`
  * silently ignores what it can't check, so a consumer (a schema-driven form, a

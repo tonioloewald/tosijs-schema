@@ -25,6 +25,7 @@ practices: file, don't fix — never edit the other repo from here).
   cost warning re-spammed wire-parsed-per-request schemas is resolved in-repo —
   the nudge is now **once-per-process** (not keyed on schema-object identity),
   so #32 is now purely about the VM's cost/fuel-metering needs, not the warning.
+  Closed: answered. Our side is the work budget of 1.17.0 (board #6055).
 - [tjs-lang#58](https://github.com/tonioloewald/tjs-lang/issues/58) (board #2416) — tjs-lang keeps
   local `x?.schema ?? x` unwraps, so tosijs-schema 1.12.0's #1390 fix (branded
   builders; ambiguous `{schema}` shapes refused) doesn't reach tjs users, and
@@ -80,6 +81,14 @@ practices: file, don't fix — never edit the other repo from here).
   at a tracked folder. Filed 2026-12-24; ours is guarded.
 
 ## Third-party upstream
+
+- **V8 (Node): `Object.getOwnPropertyNames` and `{ ...o }` take quadratic time
+  over number keys that share a hash,** and the hash has no secret in it, so a
+  sender can choose them: 16,000 keys (200 KB) take 0.8 s on Node 22.22.1 and
+  2 ms on Bun. `Object.keys`, `JSON.parse` and assignment are quick. NOT
+  REPORTED: it can be used against any Node server, so it would go to Node's
+  security process, and that is the owner's decision. `chargeCollisions` in
+  `src/budget.ts` works around it, and can go when Node's hash has a seed.
 
 - **Bun: `bun build --outfile` ignores the output path when a sourcemap is
   requested.** This is [oven-sh/bun#19729](https://github.com/oven-sh/bun/issues/19729),

@@ -22,7 +22,10 @@ before. [What to change](./UPGRADING.md).
     each value in the data, so large ordinary data passes. A step is about one
     value put to one schema node.
   - **Before → after:** 3,000 rows of unions 10 deep took 7 s and passed; they
-    are now refused. To allow it, pass `{ budget: Infinity }`.
+    are now refused. To allow it, pass `{ budget: Infinity }`. `M.func` and
+    `contractValidator` take no budget: there, simplify the schema, or call
+    `validate` yourself.
+  - Every earlier version runs without a limit.
 - **`agentContract` and `contractValidator` refuse a `$predicate` that `null`
   skips by accident** (board #5888), and `unenforcedKeywords` lists it. `null`
   is never put to a predicate, so in `{ anyOf: [{ type: 'string' }, {}],
@@ -30,16 +33,38 @@ before. [What to change](./UPGRADING.md).
   - **Before → after:** add a `type`, or say that `null` is allowed
     (`type: ['string', 'null']`, `null` in an `enum`, a `{ type: 'null' }`
     branch). `validate` itself is unchanged.
+  - `agentContract` lets it by since 1.5.0, `contractValidator` since 1.15.0.
+- **A keyword that holds the wrong kind of thing refuses the value.**
+  `minimum: [5]` used to be read as 5, for every value and at a cost that grew
+  with the list; `required: 42` threw; `format: 5` was ignored. Now `validate`
+  answers `false` for all of them, and `filter` an `Error`. A limit given as
+  text (`minimum: '5'`) still counts as its number.
+  - **Before → after:** give the number, the list of names, or the text.
+    `unenforcedKeywords(schema)` lists every such keyword.
+- **`format: 'uri'` refuses a host name of over 253 characters** if it holds
+  anything but plain ASCII, or `%` or `xn--`. No real name is that long.
+- **The gates also refuse `type: ''`,** which let `null` in.
 
 ### Added
 
 - `budget`, an option of `validate`, `filter` and `agentContract`: a number of
   steps, for schemas or data from strangers. `Infinity` is no limit.
+- `M.func`'s errors say why: `violations` has `Input schema mismatch` as before,
+  then the reason.
 - `checkExamples` reports an example or counterexample that ran out of budget as
   `unverifiable`, since it proves nothing.
 
 ### Fixed
 
+- **`format: 'uri'` could take seconds over one long string**, in every
+  released version. A field declared with `s.url` was enough, with no say over the
+  schema: 500 KB of accents in the host name took 4 s on Node and 17 s on Bun.
+  On older versions, `s.url.max(2048)` avoids it.
+- A failing `uri` or an invalid `pattern` is about 50 times quicker on Node, and
+  a long `pattern` no longer costs its own length for each value.
+- `unenforcedKeywords` and the gates walk a node used in several places once,
+  not once for each way to reach it, which doubled with every level. They have a
+  work budget too, and a schema that holds itself is named, not a stack overflow.
 - `inferSchema`, `validate` and `filter` no longer throw because a nearly empty
   array is a Proxy that won't describe its items. 1.16.4 introduced that in
   `inferSchema`.
@@ -48,15 +73,17 @@ before. [What to change](./UPGRADING.md).
 
 - A `pattern` that backtracks, and a `$predicate` once it runs.
 - On Node, one object with tens of thousands of number keys that a sender chose
-  to share a hash: about 3 s per megabyte, since 1.11.0. Many such objects in
-  one message are stopped (board #6104).
-- `inferSchema` and `diff` have no budget.
+  to share a hash: 3 s for 1 MB and about a minute for 7 MB, since 1.11.0. Many
+  such objects in one message are stopped (board #6104).
+- `inferSchema` and `diff` have no budget, and `checkExamples` has one for each
+  example, none for the whole.
 
 ### Size and speed
 
-The whole bundle is 12764 B gzipped (+1190 B), and `validate` alone is
-5471 B (+782 B). Ordinary data takes 1 to 14% longer than in 1.16.4, and a
-tiny call 1 to 2 ns longer.
+The whole bundle is 13734 B gzipped (+2160 B), `validate` alone is 6140 B
+(+1451 B), and `/infer` is 2169 B (+169 B). Ordinary data takes 0 to 7% longer
+than in 1.16.4 on Node and 3 to 20% longer on Bun, most for lists of small
+objects. A tiny call takes 3 to 5 ns longer.
 
 ## [1.16.4] — 2026-12-29
 

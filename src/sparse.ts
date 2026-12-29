@@ -13,7 +13,10 @@
 // way, and otherwise says to keep counting. Callers ask at the 100th blank and
 // each time the blanks double, having read `held` items by index `at`.
 export const FIRST_ASK = 100
-export const heldIndexes = (v: any[], at: number, held: number): number[] | undefined => {
+export const heldIndexes = (
+  v: any[], at: number, held: number,
+  list: (o: any) => string[] = Object.getOwnPropertyNames // counted: by the caller, who gets as many numbers back
+): number[] | undefined => {
   const len = v.length
   const left = len - at
   if (held * 32 > left) return
@@ -21,16 +24,18 @@ export const heldIndexes = (v: any[], at: number, held: number): number[] | unde
   // sender can't fill just the places that would be looked at.
   let keys: string[]
   try {
+    // free: 100 looks, and the caller charges for them
     for (let n = 0; n < 100; n++) {
       const i = at + Math.floor(Math.random() * left)
       if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i)) return
     }
-    keys = Object.getOwnPropertyNames(v)
+    keys = list(v)
   } catch {
     return // more than the engine can list, or a Proxy that won't say
   }
-  // own properties, non-enumerable ones included, as for objects
+  // own properties, non-enumerable ones included (unless `list` is `Object.keys`), as for objects
   const found: number[] = []
+  // counted: by the caller
   for (const k of keys) {
     const i = Number(k)
     if (i >= 0 && i < len && Number.isInteger(i) && String(i) === k) found.push(i)

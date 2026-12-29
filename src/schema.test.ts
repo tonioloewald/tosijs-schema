@@ -668,9 +668,13 @@ describe('Algebra', () => {
   })
 
   test('filter never throws: malformed schemas return an Error', () => {
-    const verdict = filter({ a: 1 }, { type: 'object', required: 42 })
-    expect(verdict).toBeInstanceOf(Error)
-    expect((verdict as Error).message).toContain('internal validation error')
+    const why = (data: any, schema: any) => {
+      const verdict = filter(data, schema)
+      expect(verdict).toBeInstanceOf(Error)
+      return verdict.message
+    }
+    expect(why({ a: 1 }, { type: 'object', required: 42 })).toBe('root: Invalid required')
+    expect(why([1], { type: 'array', items: null })).toContain('internal validation error')
     // a malformed union branch is skipped, not thrown through
     expect(
       filter('ok', { anyOf: [{ required: 42 }, { type: 'string' }] })

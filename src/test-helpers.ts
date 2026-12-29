@@ -56,3 +56,69 @@ export const clashing = (n: number): number[] => {
   }
   return keys
 }
+
+
+const times = <T>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i))
+const dict = (n: number, key: (i: number) => any, value: (i: number) => any) =>
+  Object.fromEntries(times(n, (i) => [key(i), value(i)]))
+/** claims a length of 4 billion, holds `first` */
+const claims = (first: any) => Object.assign(new Array(4_294_967_295), { 0: first })
+/** an equal string that isn't the same one, so that comparing them reads both */
+const again = (text: string): string => JSON.parse(JSON.stringify(text))
+const each = (items: any) => ({ type: 'array', items })
+/** a schema that fails is tried for every item, since the next one passes */
+const tried = (schema: any) => each({ anyOf: [schema, {}] })
+
+/**
+ * Data and schemas meant to take much longer than they look. None may take long,
+ * on Bun or on Node: budget.test.ts and node-keys.test.ts put each through
+ * `validate` and `filter`. Most of them once did take seconds (1.17.0's review).
+ * Each is made when it is asked for: some take tens of MB.
+ */
+export const hostile: Record<string, () => [data: any, schema: any]> = {
+  // a schema can come from a stranger too, and by structured clone
+  'anyOf that claims 4 billion': () => [1, { anyOf: claims({ type: 'string' }) }],
+  'oneOf that claims 4 billion': () => [1, { oneOf: claims({ type: 'string' }) }],
+  'anyOf that claims 4 billion, refused by what is beside it': () => [{ a: 1 }, { const: 1, anyOf: claims({ type: 'string' }) }],
+  'oneOf that claims 4 billion, refused by what is beside it': () => [{ a: 1 }, { const: 1, oneOf: claims({ type: 'string' }) }],
+  'enum that claims 4 billion': () => [1, { enum: claims(1) }],
+  'type that claims 4 billion': () => [1, { type: claims('string') }],
+  'type that claims 4 billion, for null': () => [null, { type: claims('string') }],
+  'required that claims 4 billion': () => [{ a: 1 }, { type: 'object', required: claims('a') }],
+  'items that claim 4 billion': () => [[1], { type: 'array', items: claims({}) }],
+  '1 million branches': () => [times(100, () => 1), each({ anyOf: times(1_000_000, () => ({ type: 'string' })) })],
+  '1 million properties': () => [times(100, () => ({})), each({ type: 'object', properties: dict(1_000_000, (i) => 'p' + i, () => ({})) })],
+  '1 million required': () => [times(100, () => ({ a: 1 })), each({ type: 'object', required: times(1_000_000, () => 'a') })],
+  'an enum of 1 million': () => [times(1000, () => 'x'), each({ enum: times(1_000_000, (i) => i) })],
+  '1 million types': () => [times(1000, () => 'x'), each({ type: times(1_000_000, () => 'number') })],
+  '100,000 types, for nulls': () => [times(200_000, () => null), each({ type: [...times(100_000, () => 'number'), 'null'] })],
+  '100,000 types, tried and refused': () => [times(5000, () => 'x'), tried({ type: times(100_000, () => 'number') })],
+  '20,000 properties, the first one wrong': () => [times(5000, () => ({ p0: 'x' })), tried({ type: 'object', properties: dict(20_000, (i) => 'p' + i, () => ({ type: 'number' })) })],
+  'type names of 1 MB': () => [times(5000, () => 1), tried({ type: ['x'.repeat(1_000_000), 'y'.repeat(1_000_000)] })],
+  'a const of 1 MB': () => { const text = 'x'.repeat(1_000_000); return [times(20_000, () => text), each({ const: again(text) })] },
+  'an enum of 1 MB strings': () => {
+    const text = 'x'.repeat(1_000_000)
+    return [times(5000, () => text), each({ enum: [...times(5, (i) => again(text.slice(1) + i)), again(text)] })]
+  },
+  'required as a Set': () => [times(1000, () => ({ a: 1 })), tried({ type: 'object', required: new Set(times(100_000, (i) => 'a' + i)) })],
+  'a tuple of 100,000': () => { const row = times(100_000, () => 1); return [times(1000, () => row), each({ type: 'array', items: times(100_000, () => ({})) })] },
+  // regular expressions and formats
+  'a pattern of 100 KB': () => [times(100_000, () => 'a'), each({ type: 'string', pattern: 'a|' + 'b'.repeat(100_000) })],
+  'a pattern that is not one': () => [times(100_000, () => 'a'), tried({ type: 'string', pattern: '(' })],
+  '10,000 patterns that are not': () => [times(100, () => 'a'), each({ anyOf: [...times(10_000, (i) => ({ type: 'string', pattern: '(' + i })), {}] })],
+  '10,000 patterns': () => [times(100, () => 'a'), each({ anyOf: [...times(10_000, (i) => ({ type: 'string', pattern: 'b' + i })), {}] })],
+  // Node only finds out when it runs
+  'a pattern too large for the engine': () => [times(20_000, () => 'a'), tried({ type: 'string', pattern: '(?=' + 'a'.repeat(2_000_000) + ')' })],
+  'URLs that are not': () => [times(100_000, () => 'nope'), tried({ type: 'string', format: 'uri' })],
+  'emoji that are not': () => [times(100_000, () => 'nope'), tried({ type: 'string', format: 'emoji' })],
+  'a host of combining marks': () => ['http://a' + '\u0315\u0300'.repeat(250_000) + '/', { type: 'string', format: 'uri' }],
+  'a host of Chinese': () => ['http://' + times(250_000, (i) => String.fromCharCode(0x4e00 + ((i * 7919) % 20_000))).join('') + '/', { type: 'string', format: 'uri' }],
+  // things that count as lists
+  'a String object of 5 MB': () => { const text = Object('x'.repeat(5_000_000)); return [times(10, () => text), each({ type: 'object', additionalProperties: {} })] },
+  'typed arrays in a oneOf': () => { const bytes = new Uint8Array(5_000_000); return [{ a: bytes, b: bytes, junk: 1 }, { type: 'object', oneOf: [{ properties: { a: {} }, additionalProperties: false }, { properties: { a: {}, b: {} }, additionalProperties: false }] }] },
+  // number keys chosen to share a hash, which Node lists and copies slowly
+  '40 objects with chosen keys': () => { const one = JSON.stringify(dict(4000, ((keys) => (i) => keys[i])(clashing(4000)), () => 1)); return [times(40, () => JSON.parse(one)), each({ type: 'object', additionalProperties: {} })] },
+  '40 lists with chosen indexes': () => { const keys = clashing(4000); return [times(40, () => { const list: any[] = []; for (const k of keys) list[k] = 1; return list }), each(each({}))] },
+  'a schema with chosen names, copied for each row': () => [times(200, () => ({ a: 1 })), each({ properties: dict(4000, ((keys) => (i) => keys[i])(clashing(4000)), () => ({})), anyOf: [{ properties: { a: {} } }] })],
+  'a schema with chosen keywords, copied for each row': () => [times(200, () => ({ a: 1 })), each({ ...dict(4000, ((keys) => (i) => keys[i])(clashing(4000)), () => 1), anyOf: [{ properties: { a: {} } }] })],
+}

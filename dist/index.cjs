@@ -85,6 +85,17 @@ var isFullDate = (v) => {
   return d <= max;
 };
 var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+var rxEmoji;
+var RX_HOST = /^[\0- ]*(?:https?|wss?|ftp|file):[/\\]*([^/\\?#]*)/i;
+var canHoldName = (v) => {
+  if (v.length <= 253)
+    return true;
+  const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ""))?.[1];
+  if (!authority)
+    return true;
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+  return host.length <= 253 || !/[^\0-\x7f]|%|xn--/i.test(host);
+};
 var FORMAT_VALIDATORS = {
   __proto__: null,
   email: (v) => {
@@ -98,6 +109,10 @@ var FORMAT_VALIDATORS = {
   },
   uuid: (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v),
   uri: (v) => {
+    if (!canHoldName(v))
+      return false;
+    if (URL.canParse)
+      return URL.canParse(v);
     try {
       new URL(v);
       return true;
@@ -120,27 +135,13 @@ var FORMAT_VALIDATORS = {
     const offset = (oh * 60 + om) * (m[5] === "-" ? -1 : 1);
     return ss === 60 && (hh * 60 + mm - offset + 1440) % 1440 === 1439;
   },
-  emoji: (v) => new RegExp(RX_EMOJI_ATOM, "u").test(v)
+  emoji: (v) => (rxEmoji ??= new RegExp(RX_EMOJI_ATOM, "u")).test(v)
 };
 var ENFORCED_FORMATS = new Set(Object.keys(FORMAT_VALIDATORS));
-var PATTERN_CACHE = new Map;
-var PATTERN_CACHE_MAX = 500;
-var compilePattern = (pattern, emoji) => {
-  const flags = emoji ? "u" : "";
-  const key = flags + "\x00" + pattern;
-  let re = PATTERN_CACHE.get(key);
-  if (re === undefined) {
-    re = new RegExp(pattern, flags);
-    if (PATTERN_CACHE.size >= PATTERN_CACHE_MAX)
-      PATTERN_CACHE.clear();
-    PATTERN_CACHE.set(key, re);
-  }
-  return re;
-};
 
 // src/sparse.ts
 var FIRST_ASK = 100;
-var heldIndexes = (v, at, held) => {
+var heldIndexes = (v, at, held, list = Object.getOwnPropertyNames) => {
   const len = v.length;
   const left = len - at;
   if (held * 32 > left)
@@ -152,7 +153,7 @@ var heldIndexes = (v, at, held) => {
       if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
         return;
     }
-    keys = Object.getOwnPropertyNames(v);
+    keys = list(v);
   } catch {
     return;
   }
@@ -163,6 +164,232 @@ var heldIndexes = (v, at, held) => {
       found.push(i);
   }
   return found;
+};
+
+// src/budget.ts
+var BASE = 1e8;
+var PER_VALUE = 2000;
+var RAN_OUT = "ran out of its work budget";
+var OUT = new Error(RAN_OUT);
+var FIXED = {};
+var left = Infinity;
+var source = FIXED;
+var counter;
+var depth = 0;
+var outer = [];
+var open = (data, budget) => {
+  if (depth++)
+    outer.push([left, source, counter]);
+  left = budget ?? BASE;
+  source = budget == null ? data : FIXED;
+  counter = undefined;
+};
+var close = () => {
+  if (--depth)
+    [left, source, counter] = outer.pop();
+  else {
+    left = Infinity;
+    source = FIXED;
+    counter = undefined;
+  }
+};
+var work = (steps) => {
+  left -= steps;
+  if (!(left >= 0 && steps >= 0))
+    refill(steps);
+};
+var refill = (steps) => {
+  if (!(steps >= 0))
+    left = NaN;
+  while (!(left >= 0)) {
+    if (source === FIXED || left !== left)
+      throw OUT;
+    const more = (counter ??= countValues(source)).next().value;
+    if (!more)
+      throw OUT;
+    left += more * PER_VALUE;
+  }
+};
+function* countValues(root) {
+  const seen = new Set([root]);
+  const todo = [root];
+  let n = 1;
+  for (let at = 0;at < todo.length; at++) {
+    const o = todo[at];
+    if (o === null || typeof o !== "object")
+      continue;
+    if (ArrayBuffer.isView(o)) {
+      n += o.byteLength >>> 3;
+      continue;
+    }
+    try {
+      let keys = Array.isArray(o) ? undefined : Object.keys(o);
+      let holes = 0;
+      let ask = FIRST_ASK;
+      for (let i = 0;i < (keys ?? o).length; i++) {
+        const own = Object.getOwnPropertyDescriptor(o, keys ? keys[i] : i);
+        if (!own) {
+          if (keys || ++holes !== ask)
+            continue;
+          ask *= 2;
+          const held = heldIndexes(o, i + 1, i + 1 - holes, Object.keys)?.filter((k) => k > i);
+          if (held) {
+            keys = held;
+            i = -1;
+          }
+          continue;
+        }
+        const v = own.value;
+        if (v !== null && typeof v === "object" && !seen.has(v)) {
+          seen.add(v);
+          todo.push(v);
+        }
+        if (++n >= 1000) {
+          yield n;
+          n = 0;
+        }
+      }
+    } catch {}
+  }
+  yield n;
+  return 0;
+}
+var keysOf = (o) => {
+  chargeItems(o);
+  const keys = Object.keys(o);
+  work(keys.length);
+  chargeCollisions(keys);
+  return keys;
+};
+var ownKeys = (o) => {
+  chargeItems(o);
+  const keys = Object.getOwnPropertyNames(o);
+  work(keys.length);
+  chargeCollisions(keys);
+  return keys;
+};
+var chargeItems = (o) => {
+  if (ArrayBuffer.isView(o) || isStringObject(o))
+    work(o.length * 8 || 0);
+};
+var isStringObject = (o) => {
+  try {
+    return o instanceof String;
+  } catch {
+    return false;
+  }
+};
+var FEW = 256;
+var chargeCollisions = (keys) => {
+  if (keys.length <= FEW)
+    return;
+  let indexes = 0;
+  let end = keys.length;
+  while (indexes < end) {
+    const mid = indexes + end >>> 1;
+    const n = +keys[mid];
+    if (n < 4294967295 && String(n >>> 0) === String(keys[mid]))
+      indexes = mid + 1;
+    else
+      end = mid;
+  }
+  if (indexes <= FEW)
+    return;
+  let size = 1;
+  while (size < indexes)
+    size *= 2;
+  const met = new Uint32Array(size);
+  let pairs = 0;
+  for (let i = 0;i < indexes; i++)
+    pairs += met[hashOf(+keys[i]) & size - 1]++;
+  work(pairs);
+};
+var DOUBLE = new Float64Array(1);
+var HALVES = new Uint32Array(DOUBLE.buffer);
+var hashOf = (n) => {
+  if (n < 2147483648) {
+    let h = ~n + (n << 15);
+    h ^= h >>> 12;
+    h += h << 2;
+    h ^= h >>> 4;
+    h = Math.imul(h, 2057);
+    return h ^ h >>> 16;
+  }
+  DOUBLE[0] = n;
+  let low = HALVES[0] | 0;
+  let high = HALVES[1] | 0;
+  const times = (by, plus) => {
+    const product = (low >>> 0) * by + plus;
+    high = Math.imul(high, by) + Math.floor(product / 4294967296) | 0;
+    low = product | 0;
+  };
+  times(262143, -1);
+  low ^= low >>> 31 | high << 1;
+  high ^= high >>> 31;
+  times(21, 0);
+  low ^= low >>> 11 | high << 21;
+  high ^= high >>> 11;
+  times(65, 0);
+  return low ^ (low >>> 22 | high << 10);
+};
+var LONG = 64;
+var same = (a, b) => {
+  if (typeof a === "string" && a.length >= LONG && typeof b === "string" && a.length === b.length)
+    work(a.length >>> 4);
+  return a === b;
+};
+var listed = (list, v) => {
+  if (typeof v !== "string" || v.length < LONG) {
+    work(list.length >>> 3);
+    return list.includes(v);
+  }
+  work(list.length);
+  for (const x of list)
+    if (same(v, x))
+      return true;
+  return false;
+};
+var limit = (x, refuse) => typeof x === "number" ? x : oddLimit(x, refuse);
+var oddLimit = (x, refuse) => {
+  if (typeof x === "string")
+    work(x.length >>> 2);
+  else if (typeof x === "symbol" || typeof x === "function" || x !== null && typeof x === "object")
+    return refuse;
+  return Number(x);
+};
+var PATTERNS = [new Map, new Map];
+var patternsHeld = 0;
+var matches = (pattern, emoji, v) => {
+  if (pattern instanceof RegExp)
+    pattern = pattern.source;
+  if (typeof pattern !== "string")
+    return null;
+  const known = PATTERNS[emoji ? 1 : 0];
+  let re = known.get(pattern);
+  if (re === undefined) {
+    work(100 + pattern.length);
+    try {
+      re = new RegExp(pattern, emoji ? "u" : "");
+    } catch {
+      re = null;
+    }
+    patternsHeld += 1000 + pattern.length;
+    if (patternsHeld > 2000000) {
+      PATTERNS[0].clear();
+      PATTERNS[1].clear();
+      patternsHeld = 1000 + pattern.length;
+    }
+    known.set(pattern, re);
+  }
+  if (re === null)
+    return null;
+  work(pattern.length + v.length >>> 4);
+  try {
+    return re.test(v);
+  } catch {
+    known.set(pattern, null);
+    return null;
+  }
 };
 
 // src/schema.ts
@@ -404,51 +631,6 @@ var s = new Proxy(methods, {
     return;
   }
 });
-var ownKeys = (o) => {
-  chargeBytes(o);
-  const keys = Object.getOwnPropertyNames(o);
-  work(keys.length);
-  if (keys.length > MANY)
-    chargeCollisions(keys);
-  return keys;
-};
-var keysOf = (o) => {
-  chargeBytes(o);
-  const keys = Object.keys(o);
-  work(keys.length);
-  return keys;
-};
-var chargeBytes = (o) => {
-  if (ArrayBuffer.isView(o))
-    work(o.length * 8 || 0);
-};
-var MANY = 4000;
-var SAMPLE = 2000;
-var chargeCollisions = (keys) => {
-  const c = keys[MANY >> 1].charCodeAt(0);
-  if (c > 57 || c < 48)
-    return;
-  let size = 1;
-  while (size < keys.length)
-    size *= 2;
-  const chains = new Map;
-  let links = 0;
-  for (let n = 0;n < SAMPLE; n++) {
-    const at = hashOf(+keys[Math.floor(Math.random() * keys.length)] | 0) & size - 1;
-    const met = chains.get(at) ?? 0;
-    links += met;
-    chains.set(at, met + 1);
-  }
-  work(Math.floor(links * (keys.length / SAMPLE) ** 2));
-};
-var hashOf = (n) => {
-  let h = ~n + (n << 15);
-  h ^= h >>> 12;
-  h += h << 2;
-  h ^= h >>> 4;
-  h = Math.imul(h, 2057);
-  return h ^ h >>> 16;
-};
 var UNREADABLE = Symbol("unreadable");
 var readProp = (o, k) => {
   try {
@@ -470,68 +652,8 @@ var unwrap = (x) => {
     return AMBIGUOUS;
   }
 };
+var FORMAT_STEPS = 10;
 var hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-var BASE = 1e8;
-var PER_VALUE = 2000;
-var OUT = new Error("ran out of its work budget");
-var left = Infinity;
-var FIXED = {};
-var source = FIXED;
-var counter;
-var work = (steps) => {
-  left -= steps;
-  if (!(left >= 0))
-    refill();
-};
-var refill = () => {
-  while (!(left >= 0)) {
-    if (source === FIXED || left !== left)
-      throw OUT;
-    const more = (counter ??= countValues(source)).next().value;
-    if (!more)
-      throw OUT;
-    left += more * PER_VALUE;
-  }
-};
-function* countValues(root) {
-  const seen = new Set([root]);
-  const todo = [root];
-  let n = 1;
-  for (let at = 0;at < todo.length; at++) {
-    const o = todo[at];
-    if (o === null || typeof o !== "object")
-      continue;
-    if (ArrayBuffer.isView(o)) {
-      n += o.byteLength >>> 3;
-      continue;
-    }
-    try {
-      const keys = Array.isArray(o) ? undefined : Object.keys(o);
-      const { length } = keys ?? o;
-      for (let i = 0, blanks = 0;i < length && blanks < 100; i++) {
-        const v = Object.getOwnPropertyDescriptor(o, keys ? keys[i] : i)?.value;
-        if (v === undefined)
-          blanks++;
-        else if (typeof v === "object" && !seen.has(v)) {
-          seen.add(v);
-          todo.push(v);
-        }
-        if (++n >= 1000) {
-          yield n;
-          n = 0;
-        }
-      }
-    } catch {}
-  }
-  yield n;
-  return 0;
-}
-var open = (data, opts) => {
-  const budget = typeof opts === "object" ? opts?.budget : undefined;
-  left = budget ?? BASE;
-  source = budget == null ? data : FIXED;
-  counter = undefined;
-};
 var warningsEnabled = true;
 var warnedOneOfCost = false;
 function setWarnings(on) {
@@ -547,31 +669,47 @@ var warnExpensive = () => {
 };
 var matchesType = (v, ty) => ty === "integer" ? typeof v === "number" && Number.isInteger(v) : ty === "array" ? Array.isArray(v) : ty === "object" ? typeof v === "object" && !Array.isArray(v) : ty === "number" ? typeof v === "number" : typeof v === ty;
 var pinRefusal = (v, s) => {
-  if (s.const !== undefined && v !== s.const)
+  if (s.const !== undefined && !same(v, s.const))
     return "Const mismatch";
-  if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined)) {
-    work(s.enum.length >>> 3);
-    if (!s.enum.includes(v))
-      return "Enum mismatch";
-  }
+  if (Array.isArray(s.enum) && (v !== undefined || s.type === undefined) && !listed(s.enum, v))
+    return "Enum mismatch";
 };
-var capRefusal = (v, s) => {
+var fittingType = (v, type) => {
+  if (typeof type === "string")
+    return matchesType(v, type) ? type : undefined;
+  if (!Array.isArray(type))
+    return "";
+  work(type.length);
+  let named = false;
+  for (const ty of type) {
+    if (typeof ty !== "string")
+      continue;
+    if (matchesType(v, ty))
+      return ty;
+    named = true;
+  }
+  return named ? undefined : "";
+};
+var wrongType = (type, say) => {
+  if (!say)
+    return "Wrong type";
+  const names = [type].flat().filter((ty) => typeof ty === "string" && ty !== "null");
+  return `Expected ${names.length ? names.join(" | ") : "null"}`;
+};
+var capRefusal = (v, s, say) => {
   if (v === null || v === undefined)
     return;
-  if (s.type !== undefined) {
-    if (Array.isArray(s.type))
-      work(s.type.length);
-    const types = (Array.isArray(s.type) ? s.type : [s.type]).filter((ty) => typeof ty === "string");
-    if (types.length && !types.some((ty) => matchesType(v, ty))) {
-      return `Expected ${types.filter((ty) => ty !== "null").join(" | ") || "null"}`;
-    }
-  }
-  if (typeof v === "string")
-    return v.length > s.maxLength ? "Len > max" : undefined;
-  if (Array.isArray(v))
-    return v.length > s.maxItems ? "Array too long" : undefined;
-  if (typeof v === "object" && s.maxProperties !== undefined && ownKeys(v).length > s.maxProperties) {
-    return "Too many props";
+  if (s.type !== undefined && fittingType(v, s.type) === undefined)
+    return wrongType(s.type, say);
+  if (typeof v === "string") {
+    if (s.maxLength !== undefined && v.length > limit(s.maxLength, -1))
+      return "Len > max";
+  } else if (Array.isArray(v)) {
+    if (s.maxItems !== undefined && v.length > limit(s.maxItems, -1))
+      return "Array too long";
+  } else if (typeof v === "object") {
+    if (s.maxProperties !== undefined && ownKeys(v).length > limit(s.maxProperties, -1))
+      return "Too many props";
   }
 };
 var setKey = (o, k, v) => {
@@ -600,6 +738,7 @@ var mapItems = (data, fn) => {
     if (!own)
       continue;
     work(own.length);
+    chargeCollisions(own);
     const out = Array.prototype.slice.call(data, 0, 0);
     if (len < 50000000)
       work(len >>> 5);
@@ -641,21 +780,24 @@ var enforcedSubschemas = (s) => {
   if (s == null || typeof s !== "object")
     return kids;
   if (s.properties && typeof s.properties === "object") {
-    for (const k of Object.keys(s.properties))
+    for (const k of keysOf(s.properties))
       kids.push([`properties.${k}`, s.properties[k]]);
   }
   if (s.items !== undefined) {
-    if (Array.isArray(s.items))
+    if (Array.isArray(s.items)) {
+      work(s.items.length);
       s.items.forEach((item, i) => kids.push([`items.${i}`, item]));
-    else
+    } else
       kids.push(["items", s.items]);
   }
   if (s.additionalProperties !== undefined && typeof s.additionalProperties === "object") {
     kids.push(["additionalProperties", s.additionalProperties]);
   }
   for (const key of ["anyOf", "oneOf"]) {
-    if (Array.isArray(s[key]))
-      s[key].forEach((sub, i) => kids.push([`${key}.${i}`, sub]));
+    if (!Array.isArray(s[key]))
+      continue;
+    work(s[key].length);
+    s[key].forEach((sub, i) => kids.push([`${key}.${i}`, sub]));
   }
   return kids;
 };
@@ -673,8 +815,7 @@ function validate(val, builderOrSchema, opts) {
   return validateResolved(val, schema, opts);
 }
 function validateResolved(val, schema, opts, scope) {
-  const outer = left, outerSource = source, outerCounter = counter;
-  open(val, opts);
+  open(val, typeof opts === "object" ? opts?.budget : undefined);
   try {
     return check(val, schema, opts, scope);
   } catch (e) {
@@ -682,14 +823,12 @@ function validateResolved(val, schema, opts, scope) {
       throw e;
     const onError = typeof opts === "function" ? opts : opts?.onError;
     if (scope)
-      scope.refused ??= OUT.message;
+      scope.refused ??= RAN_OUT;
     if (onError)
-      onError("root", OUT.message);
+      onError("root", RAN_OUT);
     return false;
   } finally {
-    left = outer;
-    source = outerSource;
-    counter = outerCounter;
+    close();
   }
 }
 function check(val, schema, opts, sharedScope) {
@@ -715,7 +854,7 @@ function check(val, schema, opts, sharedScope) {
         return err(pinned);
     }
     if (Array.isArray(s.anyOf) || Array.isArray(s.oneOf)) {
-      const refusal = capRefusal(v, s);
+      const refusal = capRefusal(v, s, onError !== undefined);
       if (refusal)
         return err(refusal);
     }
@@ -747,92 +886,78 @@ function check(val, schema, opts, sharedScope) {
       if (matches !== 1)
         return err(`oneOf: matched ${matches} branches, need exactly 1`);
     }
-    if (v === null) {
-      const expectsNull = s.type === "null" && !s["x-tjs-undefined"];
-      const typeIncludesNull = Array.isArray(s.type) && s.type.includes("null");
-      return expectsNull || typeIncludesNull || !s.type || err("Expected value, got null");
+    if (v === null || v === undefined) {
+      const { type } = s;
+      if (Array.isArray(type))
+        work(type.length);
+      const fits = Array.isArray(type) ? type.includes("null") : !type || type === "null" && !s["x-tjs-undefined"] === (v === null);
+      return fits || err(`Expected value, got ${v}`);
     }
-    if (v === undefined) {
-      const expectsUndefined = s.type === "null" && s["x-tjs-undefined"];
-      const typeIncludesNull = Array.isArray(s.type) && s.type.includes("null");
-      return expectsUndefined || typeIncludesNull || !s.type || err("Expected value, got undefined");
-    }
-    let t;
-    if (typeof s.type === "string") {
-      if (s.type === "null")
-        return err("Expected null");
-      if (!matchesType(v, s.type))
-        return err(`Expected ${s.type}`);
-      t = s.type;
-    } else if (Array.isArray(s.type)) {
-      work(s.type.length);
-      let hasNonNull = false;
-      for (const ty of s.type) {
-        if (typeof ty !== "string" || ty === "null")
-          continue;
-        hasNonNull = true;
-        if (matchesType(v, ty)) {
-          t = ty;
-          break;
-        }
-      }
-      if (hasNonNull && t === undefined) {
-        return err(`Expected ${s.type.filter((e) => typeof e === "string" && e !== "null").join(" | ")}`);
-      }
-      if (!hasNonNull && s.type.includes("null"))
-        return err("Expected null");
-    }
+    const t = s.type === undefined ? "" : fittingType(v, s.type);
+    if (t === undefined)
+      return err(wrongType(s.type, onError !== undefined));
     if (typeof v === "number") {
       if (!Number.isFinite(v))
         return err("Expected finite number");
-      if (s.minimum !== undefined && v < s.minimum)
+      if (s.minimum !== undefined && v < limit(s.minimum, Infinity))
         return err("Value < min");
-      if (s.maximum !== undefined && v > s.maximum)
+      if (s.maximum !== undefined && v > limit(s.maximum, -Infinity))
         return err("Value > max");
-      if (s.exclusiveMinimum !== undefined && v <= s.exclusiveMinimum)
+      if (s.exclusiveMinimum !== undefined && v <= limit(s.exclusiveMinimum, Infinity))
         return err("Value <= exclusive min");
-      if (s.exclusiveMaximum !== undefined && v >= s.exclusiveMaximum)
+      if (s.exclusiveMaximum !== undefined && v >= limit(s.exclusiveMaximum, -Infinity))
         return err("Value >= exclusive max");
       if (s.multipleOf !== undefined) {
-        const remainder = Math.abs(v % s.multipleOf);
+        const step = Math.abs(limit(s.multipleOf, Infinity));
+        const remainder = Math.abs(v % step);
         const tolerance = 0.0000000001;
-        if (remainder > tolerance && Math.abs(remainder - Math.abs(s.multipleOf)) > tolerance)
+        if (remainder > tolerance && step - remainder > tolerance)
           return err("Value not step");
       }
     }
     if (typeof v === "string") {
-      if (s.minLength !== undefined && v.length < s.minLength)
+      if (s.minLength !== undefined && v.length < limit(s.minLength, Infinity))
         return err("Len < min");
-      if (s.maxLength !== undefined && v.length > s.maxLength)
+      if (s.maxLength !== undefined && v.length > limit(s.maxLength, -1))
         return err("Len > max");
-      if (s.pattern || s.format)
-        work(v.length >>> 4);
       if (s.pattern) {
-        try {
-          if (!compilePattern(s.pattern, s.format === "emoji").test(v))
-            return err("Pattern mismatch");
-        } catch {
+        const matched = matches(s.pattern, s.format === "emoji", v);
+        if (matched === null)
           return err("Invalid pattern");
+        if (!matched)
+          return err("Pattern mismatch");
+      }
+      if (s.format) {
+        if (typeof s.format !== "string")
+          return err("Invalid format");
+        const fits = FORMAT_VALIDATORS[s.format];
+        if (fits) {
+          work(FORMAT_STEPS + (v.length >>> 3));
+          if (!fits(v))
+            return err("Format invalid");
         }
       }
-      if (s.format && FORMAT_VALIDATORS[s.format] && !FORMAT_VALIDATORS[s.format](v))
-        return err("Format invalid");
     }
     if (t === "object" || !t && typeof v === "object" && !Array.isArray(v) && objectKeywordsPresent(s)) {
       const min = s.minProperties;
       const max = s.maxProperties;
       if (min !== undefined || max !== undefined) {
         const c = ownKeys(v).length;
-        if (max !== undefined && c > max)
+        if (max !== undefined && c > limit(max, -1))
           return err("Too many props");
-        if (min !== undefined && c < min)
+        if (min !== undefined && c < limit(min, Infinity))
           return err("Too few props");
       }
       if (s.required) {
-        work(s.required.length || 0);
-        for (const k of s.required)
+        if (!Array.isArray(s.required))
+          return err("Invalid required");
+        work(s.required.length);
+        for (const k of s.required) {
+          if (typeof k === "object")
+            return err("Invalid required");
           if (!hasOwn(v, k))
             return err(`Missing ${k}`);
+        }
       }
       if (s.additionalProperties === false) {
         for (const k of ownKeys(v)) {
@@ -842,9 +967,7 @@ function check(val, schema, opts, sharedScope) {
         }
       }
       if (s.properties) {
-        let names = 0;
-        for (const k in s.properties) {
-          names++;
+        for (const k of keysOf(s.properties)) {
           if (hasOwn(v, k)) {
             path.push(k);
             const val = readProp(v, k);
@@ -852,13 +975,10 @@ function check(val, schema, opts, sharedScope) {
               return err(`Unreadable ${k}`);
             const ok = walk(val, s.properties[k]);
             path.pop();
-            if (!ok) {
-              work(names);
+            if (!ok)
               return false;
-            }
           }
         }
-        work(names);
       }
       if (s.additionalProperties) {
         const keys = [];
@@ -886,9 +1006,9 @@ function check(val, schema, opts, sharedScope) {
       }
     } else if (t === "array" || !t && Array.isArray(v) && arrayKeywordsPresent(s)) {
       const len = v.length;
-      if (s.minItems !== undefined && len < s.minItems)
+      if (s.minItems !== undefined && len < limit(s.minItems, Infinity))
         return err("Array too short");
-      if (s.maxItems !== undefined && len > s.maxItems)
+      if (s.maxItems !== undefined && len > limit(s.maxItems, -1))
         return err("Array too long");
       if (Array.isArray(s.items)) {
         for (let i = 0;i < s.items.length; i++) {
@@ -912,9 +1032,12 @@ function check(val, schema, opts, sharedScope) {
             if (blanks === ask) {
               work(100 + (ask >> 1));
               ask *= 2;
-              own = heldIndexes(v, idx + 1, idx + 1 - blanks)?.filter((k) => k > idx);
-              if (own) {
-                work(end = own.length);
+              const held = heldIndexes(v, idx + 1, idx + 1 - blanks);
+              if (held) {
+                work(held.length);
+                chargeCollisions(held);
+                own = held.filter((k) => k > idx);
+                end = own.length;
                 i = -1;
               }
             }
@@ -951,20 +1074,17 @@ function filter(data, builderOrSchema, opts) {
       onError("root", AMBIGUOUS_MESSAGE);
     return new Error(`root: ${AMBIGUOUS_MESSAGE}`);
   }
-  const outer = left, outerSource = source, outerCounter = counter;
-  open(data, opts);
+  open(data, typeof opts === "object" ? opts?.budget : undefined);
   try {
     return filterResolved(data, schema, onError, fullScan, skipValidation);
   } catch (e) {
     if (e !== OUT)
       throw e;
     if (onError)
-      onError("root", OUT.message);
-    return new Error(`root: ${OUT.message}`);
+      onError("root", RAN_OUT);
+    return new Error(`root: ${RAN_OUT}`);
   } finally {
-    left = outer;
-    source = outerSource;
-    counter = outerCounter;
+    close();
   }
 }
 function filterResolved(data, schema, onError, fullScan, skipValidation) {
@@ -1038,10 +1158,13 @@ function filterData(data, schema, fullScan, trials, kept) {
   if (schema instanceof Prune)
     return schema.sides.reduce((d, side) => pruneForbidden(d, side), data);
   if (Array.isArray(schema.anyOf) || Array.isArray(schema.oneOf)) {
-    const { anyOf, oneOf, ...siblings } = schema;
-    const rest = keysOf(siblings).length ? siblings : null;
+    const { anyOf, oneOf } = schema;
+    let rest = null;
+    for (const k of keysOf(schema))
+      if (k !== "anyOf" && k !== "oneOf")
+        setKey(rest ??= {}, k, schema[k]);
     if (Array.isArray(oneOf)) {
-      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...siblings, anyOf } : rest, fullScan, trials, kept);
+      return filterOneOf(data, oneOf, Array.isArray(anyOf) ? { ...rest, anyOf } : rest, fullScan, trials, kept);
     }
     return filterAnyOf(data, anyOf, rest, fullScan, trials, kept);
   }
@@ -1079,7 +1202,10 @@ function filterData(data, schema, fullScan, trials, kept) {
       return data;
     if (kept)
       return keepOnce(null, data, items, fullScan, trials, kept);
-    return Array.isArray(items) ? data.slice(0, items.length).map((item, i) => filterData(item, items[i], fullScan, trials)) : mapItems(data, (item) => filterData(item, items, fullScan, trials));
+    if (!Array.isArray(items))
+      return mapItems(data, (item) => filterData(item, items, fullScan, trials));
+    work(Math.min(items.length, data.length));
+    return data.slice(0, items.length).map((item, i) => filterData(item, items[i], fullScan, trials));
   }
   return data;
 }
@@ -1150,8 +1276,9 @@ function stripSchema(rest, branch) {
   return out;
 }
 var fitsBoth = (v, rest, branch, fullScan, trial) => {
+  work(1);
   try {
-    if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest)))
+    if (rest !== null && (pinRefusal(v, rest) || capRefusal(v, rest, false)))
       return false;
     const scope = {};
     const ok = check(v, branch, { strict: fullScan }, scope) && (rest === null || check(v, rest, { strict: fullScan }, scope));
@@ -1200,11 +1327,8 @@ function filterOneOf(data, branches, rest, fullScan, trials, outer = []) {
     if (x === null || typeof x !== "object")
       return 0;
     let n = 0;
-    for (const k in x) {
-      work(1);
-      if (hasOwn(x, k))
-        n += 1 + size(x[k]);
-    }
+    for (const k of keysOf(x))
+      n += 1 + size(x[k]);
     return n;
   };
   let best = null;
@@ -1357,9 +1481,10 @@ class M {
     if (unwrap(outputSchema) === AMBIGUOUS)
       throw new TypeError(`M.func output: ${AMBIGUOUS_MESSAGE}`);
     const wrapper = async (data) => {
-      const validIn = validateResolved(data, unwrap(inputSchema));
-      if (!validIn) {
-        throw new SchemaError("Input", "Anonymous", ["Input schema mismatch"]);
+      const reasons = [];
+      const onError = (path, msg) => void reasons.push(`${path}: ${msg}`);
+      if (!validateResolved(data, unwrap(inputSchema), onError)) {
+        throw new SchemaError("Input", "Anonymous", ["Input schema mismatch", ...reasons]);
       }
       let timer;
       const timeoutPromise = new Promise((_, reject) => {
@@ -1376,9 +1501,8 @@ class M {
       } finally {
         clearTimeout(timer);
       }
-      const validOut = validateResolved(result, unwrap(outputSchema));
-      if (!validOut) {
-        throw new SchemaError("Output", "Anonymous", ["Output schema mismatch"]);
+      if (!validateResolved(result, unwrap(outputSchema), onError)) {
+        throw new SchemaError("Output", "Anonymous", ["Output schema mismatch", ...reasons]);
       }
       return result;
     };
@@ -1513,8 +1637,8 @@ var isNonPrimitive = (x) => x !== null && typeof x === "object";
 var KEYWORD_SHAPES = [
   [
     "type",
-    (v) => typeof v === "string" || Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string"),
-    "a string or a non-empty array of strings; an empty one accepts everything"
+    (v) => typeof v === "string" && v !== "" || Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string"),
+    "a non-empty string or a non-empty array of strings; an empty one lets things in"
   ],
   ["anyOf", Array.isArray, "an array"],
   ["oneOf", Array.isArray, "an array"],
@@ -1587,90 +1711,128 @@ var TYPE_DEPENDENT_KEYWORDS = [
   ...CONSTRAINT_DOMAINS.map(([key]) => key),
   "$predicate"
 ];
-var nullWay = (s) => {
+var nullWay = (s, known) => {
   if (s === false)
     return "no";
   if (s === null || typeof s !== "object")
     return "unnamed";
+  const before = known.get(s);
+  if (before)
+    return before;
+  known.set(s, "no");
   const ways = [];
-  if (s.type !== undefined)
-    ways.push([s.type].flat().includes("null") ? "named" : "no");
+  if (Array.isArray(s.type))
+    ways.push(listed(s.type, "null") ? "named" : "no");
+  else if (s.type)
+    ways.push(s.type === "null" && !s["x-tjs-undefined"] ? "named" : "no");
   if (s.const !== undefined)
     ways.push(s.const === null ? "named" : "no");
   if (Array.isArray(s.enum))
-    ways.push(s.enum.includes(null) ? "named" : "no");
+    ways.push(listed(s.enum, null) ? "named" : "no");
   for (const union of [s.anyOf, s.oneOf]) {
     if (!Array.isArray(union))
       continue;
-    const open = union.map(nullWay).filter((way) => way !== "no");
-    if (open.length === 0 || union === s.oneOf && open.length > 1)
+    work(union.length);
+    let fits = 0;
+    let named = false;
+    for (const branch of union) {
+      const way = nullWay(branch, known);
+      if (way !== "no")
+        fits++;
+      if (way === "named")
+        named = true;
+    }
+    if (fits === 0 || union === s.oneOf && fits > 1)
       ways.push("no");
     else
-      ways.push(open.includes("named") ? "named" : "unnamed");
+      ways.push(named ? "named" : "unnamed");
   }
-  return ways.includes("no") ? "no" : ways.includes("named") ? "named" : "unnamed";
+  const way = ways.includes("no") ? "no" : ways.includes("named") ? "named" : "unnamed";
+  known.set(s, way);
+  return way;
 };
-var unenforced = (s, at = "root") => {
-  if (s === true || s === false)
-    return [];
-  if (s == null || typeof s !== "object" || Array.isArray(s)) {
-    return [`${at} (not a schema)`];
-  }
+var unenforced = (schema) => {
   const found = [];
-  for (const key of Object.keys(s)) {
+  open(schema, undefined);
+  try {
+    findUnenforced(schema, "root", found, { done: new Map, nulls: new Map });
+  } catch (e) {
+    found.push(`root (${e === OUT ? `checking the schema ${RAN_OUT}` : `internal validation error: ${thrownReason(e)}`})`);
+  } finally {
+    close();
+  }
+  return found;
+};
+var findUnenforced = (s, at, found, walked) => {
+  if (s === true || s === false)
+    return;
+  const report = (what) => {
+    work(4 * at.length);
+    found.push(at + what);
+  };
+  if (s == null || typeof s !== "object" || Array.isArray(s))
+    return report(" (not a schema)");
+  const done = walked.done.get(s);
+  if (done === "walking")
+    return report(" (holds itself, so it is not JSON)");
+  if (done === "clean")
+    return;
+  walked.done.set(s, "walking");
+  const before = found.length;
+  const keys = keysOf(s);
+  for (const key of keys) {
     if (!ENFORCED_KEYWORDS.has(key) && !ANNOTATION_KEYWORDS.has(key) && !key.startsWith("x-")) {
-      found.push(`${at}.${key}`);
+      report(`.${key}`);
     }
   }
-  for (const key of Object.keys(s)) {
+  for (const key of keys) {
     if (s[key] === undefined && ENFORCED_KEYWORDS.has(key)) {
-      found.push(`${at}.${key} (is undefined, so it enforces nothing)`);
+      report(`.${key} (is undefined, so it enforces nothing)`);
     }
   }
+  for (const list of [s.type, s.required, s.enum])
+    if (Array.isArray(list))
+      work(list.length);
   for (const [key, wellFormed, expected] of KEYWORD_SHAPES) {
     if (s[key] !== undefined && !wellFormed(s[key])) {
-      found.push(`${at}.${key} (must be ${expected})`);
+      report(`.${key} (must be ${expected})`);
     }
   }
   if (s.type === undefined && s.const === undefined && s.enum === undefined && s.anyOf === undefined && s.oneOf === undefined) {
     const dark = TYPE_DEPENDENT_KEYWORDS.filter((key) => s[key] !== undefined);
     if (dark.length > 0) {
-      found.push(`${at} (constraints without a type — null/undefined and mismatched ` + `primitives bypass ${dark.join("/")}; add an explicit type)`);
+      report(` (constraints without a type — null/undefined and mismatched ` + `primitives bypass ${dark.join("/")}; add an explicit type)`);
     }
-  } else if (s.$predicate !== undefined && nullWay(s) === "unnamed") {
-    found.push(`${at}.$predicate (null gets in without being asked, though the schema ` + `never says null is allowed; add an explicit type, or name null)`);
+  } else if (s.$predicate !== undefined && nullWay(s, walked.nulls) === "unnamed") {
+    report(`.$predicate (null gets in without being asked, though the schema ` + `never says null is allowed; add an explicit type, or name null)`);
   }
-  const declaredTypes = typeof s.type === "string" ? [s.type] : Array.isArray(s.type) && s.type.every((x) => typeof x === "string") ? s.type : null;
-  if (declaredTypes) {
+  const types = Array.isArray(s.type) ? s.type : [s.type];
+  if (types.every((ty) => typeof ty === "string")) {
+    const named = JSON.stringify(types.length > 9 ? [...types.slice(0, 9), "…"] : s.type);
     for (const [key, domain] of CONSTRAINT_DOMAINS) {
-      if (s[key] !== undefined && !declaredTypes.some((entry) => domain.includes(entry))) {
-        found.push(`${at}.${key} (never applies to type ${JSON.stringify(s.type)})`);
+      if (s[key] !== undefined && !types.some((entry) => domain.includes(entry))) {
+        report(`.${key} (never applies to type ${named})`);
       }
     }
   }
   if (typeof s.format === "string" && !ENFORCED_FORMATS.has(s.format)) {
-    found.push(`${at}.format:'${s.format}'`);
+    report(`.format:'${s.format}'`);
   }
-  if (typeof s.pattern === "string") {
-    try {
-      compilePattern(s.pattern, s.format === "emoji");
-    } catch {
-      found.push(`${at}.pattern (invalid regex)`);
-    }
+  if (typeof s.pattern === "string" && matches(s.pattern, s.format === "emoji", "") === null) {
+    report(".pattern (invalid regex)");
   }
   if (Array.isArray(s.items) && s.maxItems !== s.items.length) {
-    found.push(`${at}.items (tuple without maxItems: ${s.items.length})`);
+    report(`.items (tuple without maxItems: ${s.items.length})`);
   }
   if (isNonPrimitive(s.const)) {
-    found.push(`${at}.const (non-primitive; === comparison never matches)`);
+    report(`.const (non-primitive; === comparison never matches)`);
   }
   if (Array.isArray(s.enum) && s.enum.some(isNonPrimitive)) {
-    found.push(`${at}.enum (non-primitive member never matches)`);
+    report(`.enum (non-primitive member never matches)`);
   }
-  for (const [segment, kid] of enforcedSubschemas(s)) {
-    found.push(...unenforced(kid, `${at}.${segment}`));
-  }
-  return found;
+  for (const [segment, kid] of enforcedSubschemas(s))
+    findUnenforced(kid, `${at}.${segment}`, found, walked);
+  walked.done.set(s, found.length === before ? "clean" : "reported");
 };
 function unenforcedKeywords(schema) {
   const s = toPlain(schema);
@@ -1831,7 +1993,12 @@ var subschemas = (s) => {
   }
   return kids;
 };
-var hasPredicate = (s) => s != null && typeof s === "object" && (typeof s.$predicate === "string" || enforcedSubschemas(s).some(([, kid]) => hasPredicate(kid)));
+var hasPredicate = (s, seen = new Set) => {
+  if (s == null || typeof s !== "object" || seen.has(s))
+    return false;
+  seen.add(s);
+  return typeof s.$predicate === "string" || enforcedSubschemas(s).some(([, kid]) => hasPredicate(kid, seen));
+};
 function checkExamples(schemaOrBuilder) {
   const findings = [];
   const visit = (s, at) => {

@@ -95,6 +95,9 @@ const checks: Array<[string, boolean]> = [
   ['1.12.0: builders are branded', isBuilder(S) && (S as any)[BUILDER] === true],
   ['1.12.0: a stray schema key is refused, not accept-all', validate(42, { type: 'object', required: ['a'], schema: true } as any) === false],
   ['1.12.0: combinators refuse a plain schema', (() => { try { s.array({ type: 'string' } as any); return false } catch { return true } })()],
+  ['1.17.0: a budget of steps is spent', validate([1, 2, 3], { type: 'array', items: { type: 'number' } }, { budget: 5 }) === false],
+  ['1.17.0: and is enough when it is', validate([1, 2, 3], { type: 'array', items: { type: 'number' } }, { budget: 100 }) === true],
+  ['1.17.0: filter takes one too', filter([1, 2, 3], { type: 'array', items: { type: 'number' } }, { budget: 5 }) instanceof Error],
   ['1.13.0: filter honours union siblings', JSON.stringify(filter({ a: 'x', junk: 1 }, { type: 'object', properties: { a: { type: 'string' } }, additionalProperties: false, anyOf: [{ required: ['a'] }] })) === '{"a":"x"}'],
 ]
 const bad = checks.filter(([, ok]) => !ok).map(([name]) => name)

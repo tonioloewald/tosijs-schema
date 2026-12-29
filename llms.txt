@@ -1,7 +1,7 @@
 # tosijs-schema v1.17.0
 
 Schema-first validation for TypeScript/JavaScript — plain JSON Schema is the
-source of truth; types are inferred from it, not the other way around. ~12kB gzipped (or ~2kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
+source of truth; types are inferred from it, not the other way around. ~13kB gzipped (or ~2kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
 
 - Source: https://github.com/tonioloewald/tosijs-schema
 - npm: https://www.npmjs.com/package/tosijs-schema
@@ -78,7 +78,7 @@ source of truth; types are inferred from it, not the other way around. ~12kB gzi
 - `M` / `M.func`: railway-oriented pipelines with schema-validated I/O and
   timeouts.
 - Tree-shakeable: `sideEffects: false`, per-concern modules. Named imports
-  shake to ~5.2–8.0kB; `tosijs-schema/infer` is a self-contained ~2.0kB subpath.
+  shake to ~5.9–9.0kB; `tosijs-schema/infer` is a self-contained ~2.1kB subpath.
 
 ## Files
 

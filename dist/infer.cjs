@@ -58,6 +58,17 @@ var isFullDate = (v) => {
   return d <= max;
 };
 var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
+var rxEmoji;
+var RX_HOST = /^[\0- ]*(?:https?|wss?|ftp|file):[/\\]*([^/\\?#]*)/i;
+var canHoldName = (v) => {
+  if (v.length <= 253)
+    return true;
+  const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ""))?.[1];
+  if (!authority)
+    return true;
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+  return host.length <= 253 || !/[^\0-\x7f]|%|xn--/i.test(host);
+};
 var FORMAT_VALIDATORS = {
   __proto__: null,
   email: (v) => {
@@ -71,6 +82,10 @@ var FORMAT_VALIDATORS = {
   },
   uuid: (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v),
   uri: (v) => {
+    if (!canHoldName(v))
+      return false;
+    if (URL.canParse)
+      return URL.canParse(v);
     try {
       new URL(v);
       return true;
@@ -93,14 +108,13 @@ var FORMAT_VALIDATORS = {
     const offset = (oh * 60 + om) * (m[5] === "-" ? -1 : 1);
     return ss === 60 && (hh * 60 + mm - offset + 1440) % 1440 === 1439;
   },
-  emoji: (v) => new RegExp(RX_EMOJI_ATOM, "u").test(v)
+  emoji: (v) => (rxEmoji ??= new RegExp(RX_EMOJI_ATOM, "u")).test(v)
 };
 var ENFORCED_FORMATS = new Set(Object.keys(FORMAT_VALIDATORS));
-var PATTERN_CACHE = new Map;
 
 // src/sparse.ts
 var FIRST_ASK = 100;
-var heldIndexes = (v, at, held) => {
+var heldIndexes = (v, at, held, list = Object.getOwnPropertyNames) => {
   const len = v.length;
   const left = len - at;
   if (held * 32 > left)
@@ -112,7 +126,7 @@ var heldIndexes = (v, at, held) => {
       if (v[i] !== undefined || Object.prototype.hasOwnProperty.call(v, i))
         return;
     }
-    keys = Object.getOwnPropertyNames(v);
+    keys = list(v);
   } catch {
     return;
   }

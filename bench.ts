@@ -161,16 +161,21 @@ const TypeBoxDictCompiled = TypeCompiler.Compile(TypeBoxDict)
 
 // --- BENCHMARK RUNNER ---
 
+// a refusal is quick, and 1.17.0's first review found this timing one
+const must = (accepted: boolean) => {
+  if (!accepted) throw new Error('bench: a timed validate refused its data')
+}
+
 function runSuite(label: string) {
   console.log(`\n👉 ${label}`)
 
   // 1. ARRAY
   const a1_start = performance.now()
-  validate(arrayData, TosiArr.schema, { strict: false })
+  must(validate(arrayData, TosiArr.schema, { strict: false }))
   const a1_end = performance.now()
 
   const a2_start = performance.now()
-  validate(arrayData, TosiArr.schema)
+  must(validate(arrayData, TosiArr.schema))
   const a2_end = performance.now()
 
   const a3_start = performance.now()
@@ -219,11 +224,11 @@ function runSuite(label: string) {
 
   // 2. OBJECT
   const o1_start = performance.now()
-  validate(objectData, TosiDict.schema, { strict: false })
+  must(validate(objectData, TosiDict.schema, { strict: false }))
   const o1_end = performance.now()
 
   const o2_start = performance.now()
-  validate(objectData, TosiDict.schema)
+  must(validate(objectData, TosiDict.schema))
   const o2_end = performance.now()
 
   const o3_start = performance.now()
@@ -279,8 +284,8 @@ console.log(`\n\n👟 WARMING UP JIT...`)
 const warmData = arrayData.slice(0, 1000)
 // Run enough iterations to force TurboFan optimization (usually >5k calls)
 for (let i = 0; i < 10000; i++) {
-  validate(warmData, TosiArr.schema, { strict: false })
-  validate(warmData, TosiArr.schema)
+  must(validate(warmData, TosiArr.schema, { strict: false }))
+  must(validate(warmData, TosiArr.schema))
   ZodArr.safeParse(warmData)
   Value.Check(TypeBoxArr, warmData)
   TypeBoxArrCompiled.Check(warmData)
@@ -304,13 +309,14 @@ const filterData = new Array(FILTER_SIZE).fill(null).map((_, i) => ({
 const f1_start = performance.now()
 const filtered = filter(filterData, TosiArr.schema)
 const f1_end = performance.now()
+must(!(filtered instanceof Error))
 
 const f2_start = performance.now()
-filter(filterData, TosiArr.schema, { skipValidation: true })
+must(!(filter(filterData, TosiArr.schema, { skipValidation: true }) instanceof Error))
 const f2_end = performance.now()
 
 const f3_start = performance.now()
-filter(filterData, TosiArr.schema, { strict: false })
+must(!(filter(filterData, TosiArr.schema, { strict: false }) instanceof Error))
 const f3_end = performance.now()
 
 console.log(`   [Array 10k] filter (default):        ${fmt(f1_end - f1_start)}`)
@@ -326,7 +332,7 @@ const unionRows = new Array(FILTER_SIZE).fill(null).map((_, i) => (i % 2 ? { kin
 for (const u of ['anyOf', 'oneOf'] as const) {
   const schema = { type: 'array', items: { [u]: [UA, UB] } }
   const t0 = performance.now()
-  filter(unionRows, schema)
+  must(!(filter(unionRows, schema) instanceof Error))
   console.log(`   [Array 10k] filter ${u}:               ${fmt(performance.now() - t0)}`)
 }
 
@@ -341,11 +347,11 @@ const runtimeData = new Array(RUNTIME_SIZE).fill(null).map((_, i) => makeItem(i)
 
 // tosijs-schema: works directly
 const r1_start = performance.now()
-validate(runtimeData, runtimeSchema, { strict: false })
+must(validate(runtimeData, runtimeSchema, { strict: false }))
 const r1_end = performance.now()
 
 const r2_start = performance.now()
-validate(runtimeData, runtimeSchema)
+must(validate(runtimeData, runtimeSchema))
 const r2_end = performance.now()
 
 // TypeBox: requires Kind injection first

@@ -4,7 +4,8 @@ This file checks TypeScript compilation behavior.
 It uses @ts-expect-error to assert that invalid types cause compile errors.
 */
 
-import { s, type Infer, type JSONSchema } from './schema'
+import { filter, s, validate, type Budget, type Infer, type JSONSchema } from './schema'
+import { agentContract } from './contract'
 import { M, createM } from './monad'
 
 function assertType<Expected>(value: Expected) {
@@ -281,4 +282,15 @@ function assertType<Expected>(value: Expected) {
   const typo: JSONSchema = { type: 'number', minumum: 3 }
 
   void withDollar, withX, both, typo
+}
+
+// --- the work budget (1.17.0) ---
+{
+  const budget: Budget = 1_000_000
+  validate(1, s.number, { budget })
+  filter(1, s.number, { budget: Infinity })
+  s.number.validate(1, { budget })
+  agentContract({ 'app.n': s.number }, { budget })
+  // @ts-expect-error — a number of steps, not text
+  validate(1, s.number, { budget: '1e6' })
 }

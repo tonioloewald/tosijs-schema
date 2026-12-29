@@ -1241,6 +1241,7 @@ describe('contractValidator — the per-value twin (board #4318)', () => {
     expect(contractValidator([], cyclic)).toBeInstanceOf(Error)
     const hostile = { get type() { throw new Error('boom') } }
     expect(message(1, hostile)).toContain('internal validation error: boom')
+    expect(message(1, { get validate() { throw new Error('boom') } })).toBe('internal validation error: boom')
     const prev = setPredicateEvaluator(() => { throw new Error('exploded') })
     try {
       expect(message(1, { type: 'number', $predicate: 'x' })).toBe('internal validation error: exploded')
