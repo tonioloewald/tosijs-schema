@@ -1,7 +1,7 @@
 # tosijs-schema v1.17.0
 
 Schema-first validation for TypeScript/JavaScript — plain JSON Schema is the
-source of truth; types are inferred from it, not the other way around. ~13kB gzipped (or ~2kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
+source of truth; types are inferred from it, not the other way around. ~14kB gzipped (or ~2kB via the `tosijs-schema/infer` subpath), zero dependencies, no eval/new Function.
 
 - Source: https://github.com/tonioloewald/tosijs-schema
 - npm: https://www.npmjs.com/package/tosijs-schema
@@ -23,8 +23,8 @@ source of truth; types are inferred from it, not the other way around. ~13kB gzi
   also on `filter` and `agentContract`. Running out is a failure (`false` / an
   `Error`, reason `ran out of its work budget`). Unset, it is 100 million steps
   plus 2,000 per value in the data; `Infinity` is no limit. Set a small one for
-  data or schemas from strangers. It can't interrupt a backtracking `pattern` or
-  a running `$predicate`.
+  data or schemas from strangers. It can't interrupt a `pattern` that
+  backtracks or is slow to compile, or a running `$predicate`.
 - Implements a practical subset of JSON Schema. Enforced incl. `anyOf`,
   `oneOf` (exactly-one; expensive, warns), `exclusiveMinimum`/`Maximum`.
   NOT enforced: `$ref`, `allOf`, `not`, `if`/`then`/`else`,
@@ -78,7 +78,7 @@ source of truth; types are inferred from it, not the other way around. ~13kB gzi
 - `M` / `M.func`: railway-oriented pipelines with schema-validated I/O and
   timeouts.
 - Tree-shakeable: `sideEffects: false`, per-concern modules. Named imports
-  shake to ~5.9–9.0kB; `tosijs-schema/infer` is a self-contained ~2.1kB subpath.
+  shake to ~6.2–9.3kB; `tosijs-schema/infer` is a self-contained ~2.2kB subpath.
 
 ## Files
 

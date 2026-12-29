@@ -130,10 +130,14 @@ export const hostile: Record<string, () => [data: any, schema: any]> = {
   '10,000 patterns': () => [times(100, () => 'a'), each({ anyOf: [...times(10_000, (i) => ({ type: 'string', pattern: 'b' + i })), {}] })],
   // Node only finds out when it runs
   'a pattern too large for the engine': () => [times(20_000, () => 'a'), tried({ type: 'string', pattern: '(?=' + 'a'.repeat(2_000_000) + ')' })],
+  // and this one after 180 ms, unless the budget stops it first
+  'a pattern of Unicode properties, too large for the engine': () => [times(100, () => 'a'), each({ anyOf: [{ type: 'string', format: 'emoji', pattern: '\\p{L}'.repeat(12_000) }, {}] })],
+  '40 patterns of Unicode properties': () => [['a'], each({ anyOf: [...times(40, (i) => ({ type: 'string', format: 'emoji', pattern: '\\p{L}'.repeat(1000) + i })), {}] })],
   'URLs that are not': () => [times(100_000, () => 'nope'), tried({ type: 'string', format: 'uri' })],
   'emoji that are not': () => [times(100_000, () => 'nope'), tried({ type: 'string', format: 'emoji' })],
   'a host of combining marks': () => ['http://a' + '\u0315\u0300'.repeat(250_000) + '/', { type: 'string', format: 'uri' }],
   'a host of Chinese': () => ['http://' + times(250_000, (i) => String.fromCharCode(0x4e00 + ((i * 7919) % 20_000))).join('') + '/', { type: 'string', format: 'uri' }],
+  'a file host of combining marks': () => ['file://' + '\u0315\u0300'.repeat(250_000) + '@x/', { type: 'string', format: 'uri' }],
   // things that count as lists
   'a String object of 5 MB': () => { const text = Object('x'.repeat(5_000_000)); return [times(10, () => text), each({ type: 'object', additionalProperties: {} })] },
   'typed arrays in a oneOf': () => { const bytes = new Uint8Array(5_000_000); return [{ a: bytes, b: bytes, junk: 1 }, { type: 'object', oneOf: [{ properties: { a: {} }, additionalProperties: false }, { properties: { a: {}, b: {} }, additionalProperties: false }] }] },
@@ -166,13 +170,29 @@ export const changedAnswers = (m: any, compileDeep: boolean): string[] => {
     { type: 'string', pattern: '\\p{Extended_Pictographic}', format: 'emoji' },
     { type: 'string', oneOf: [{ pattern: '^a' }, { pattern: 'c$' }] },
   ]
+  // With a set budget too, from nearly nothing to plenty: what a call can afford
+  // may not depend on which patterns an earlier one compiled.
+  const changed: string[] = []
+  const LONG = [0, 1, 2, 3, 4].map((i) => ({ type: 'string', pattern: '^(?:' + 'x'.repeat(160) + i + '|a)' }))
+  const ROW = { type: 'object', properties: Object.fromEntries(LONG.map((schema, i) => ['f' + i, schema])) }
+  const MIXED = { anyOf: [{ type: 'string', format: 'emoji', pattern: '\\p{L}+1' }, { type: 'string', pattern: '\\p{L}+1' }, LONG[0], { type: 'string', pattern: '(' }, {}] }
+  const row = { f0: 'a', f1: 'a', f2: 'a', f3: 'a', f4: 'a' }
+  const BUDGETS = Array.from({ length: 60 }, (_, i) => 50 * (i + 1))
+  const afford = () => BUDGETS.map((budget) => [m.validate(row, ROW, { budget }), m.validate(['a', 'a'], { items: MIXED }, { budget }), !(m.filter(row, ROW, { budget }) instanceof Error)])
+  const cold = JSON.stringify(afford())
+  const affords = (when: string) => {
+    if (JSON.stringify(afford()) !== cold) changed.push(`${when}: what a budget buys`)
+  }
   const ask = () => SCHEMAS.map((schema) => TEXTS.map((text) => m.validate(text, schema)))
   const first = ask()
-  const changed: string[] = []
   const compare = (when: string) =>
     ask().forEach((row, i) => row.forEach((answer, j) => {
       if (answer !== first[i]![j]) changed.push(`${when}: ${JSON.stringify(SCHEMAS[i])} ${JSON.stringify(TEXTS[j])} was ${first[i]![j]}`)
     }))
+  affords('with every pattern compiled before')
+  // enough other patterns to push those out
+  for (let i = 0; i < 2100; i++) m.validate('a', { type: 'string', pattern: 'b' + i })
+  affords('with none of them left')
   for (let i = 0; i < 400; i++) ask() // 9,600 for each format
   compare('after 9,600 calls')
   // the engines optimise a single question sooner than a mixture

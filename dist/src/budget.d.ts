@@ -5,6 +5,7 @@ export interface Interrupted {
     left: number;
     source: any;
     counter: Generator<number, number> | undefined;
+    used: Compiled | undefined;
 }
 /**
  * Start a call's own budget: a fixed number of steps, or the built-in one, which
@@ -55,5 +56,17 @@ export declare const listed: (list: any[], v: any) => boolean;
 export declare const limit: (x: any, refuse: number) => number;
 /** what a throw costs, in steps: 2 to 8 us on Node, ten times less on Bun */
 export declare const THROWN = 200;
-/** Does the pattern match? `null`: it isn't a valid regular expression. */
+interface Compiled {
+    plain: Map<string, RegExp>;
+    emoji: Map<string, RegExp>;
+    size: number;
+}
+/**
+ * Does the pattern match? `null`: it isn't a valid regular expression, and only
+ * that. A pattern that the engine can't compile or run, because it is too large
+ * or the stack is nearly full, ends the whole call as running out of budget
+ * does. Were it only a failure here, a `oneOf` could accept what matches two of
+ * its branches, and each value would compile it again.
+ */
 export declare const matches: (pattern: unknown, emoji: boolean, v: string) => boolean | null;
+export {};

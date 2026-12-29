@@ -41,14 +41,25 @@ let rxEmoji: RegExp | undefined
 // A name is 253 characters at most, so a longer one that needs those rules is
 // refused. Plain ASCII hosts are cheap at any length, and left alone. The parser
 // drops tabs and newlines wherever they are, so this must too. `file:///name`
-// has no host: only what follows two slashes is one.
-const RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|file:[/\\]{2})([^/\\?#]*)/i
+// has no host: only what follows two slashes is one. And it has no user name,
+// so all of `file://name@x/` is the host.
+const RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|(file):[/\\]{2})([^/\\?#]*)/i
 const canHoldName = (v: string): boolean => {
   if (v.length <= 253) return true
-  const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ''))?.[1]
+  const [, file, authority] = RX_HOST.exec(v.replace(/[\t\n\r]/g, '')) ?? []
   if (!authority) return true
-  const host = authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '')
+  const host = file ? authority : authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '')
   return host.length <= 253 || !/[^\0-\x7f]|%|xn--/i.test(host)
+}
+
+/**
+ * Did it throw because the stack was full? That says nothing about what was being
+ * checked, so it must not count as a "no". (`InternalError: too much recursion`
+ * is Firefox's.) Not a regular expression, which Node may not survive just then.
+ */
+export const outOfStack = (e: any): boolean => {
+  const why = e?.message
+  return typeof why === 'string' && (why.includes('call stack') || why.includes('recursion'))
 }
 
 export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
@@ -80,7 +91,8 @@ export const FORMAT_VALIDATORS: Record<string, (v: string) => boolean> = {
     try {
       new URL(v)
       return true
-    } catch {
+    } catch (e) {
+      if (outOfStack(e)) throw e
       return false
     }
   },

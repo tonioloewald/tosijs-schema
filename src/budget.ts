@@ -23,11 +23,13 @@ let left = Infinity
 let source: any = FIXED // the running call's data, which earns it more steps, or FIXED
 let counter: Generator<number, number> | undefined // made when the base runs out
 let running = false
+let used: Compiled | undefined // the patterns it has met
 
 export interface Interrupted {
   left: number
   source: any
   counter: Generator<number, number> | undefined
+  used: Compiled | undefined
 }
 /**
  * Start a call's own budget: a fixed number of steps, or the built-in one, which
@@ -35,11 +37,12 @@ export interface Interrupted {
  * neither can stop halfway when the stack is nearly full.
  */
 export const open = (data: any, budget: number | undefined): Interrupted | undefined => {
-  const outer = running ? { left, source, counter } : undefined
+  const outer = running ? { left, source, counter, used } : undefined
   running = true
   left = budget ?? BASE
   source = budget == null ? data : FIXED
   counter = undefined
+  used = undefined
   return outer
 }
 /** End it, whatever happened (`finally`), and go on with the one it interrupted. */
@@ -48,6 +51,7 @@ export const close = (outer: Interrupted | undefined): void => {
   left = outer ? outer.left : Infinity
   source = outer ? outer.source : FIXED
   counter = outer ? outer.counter : undefined
+  used = outer ? outer.used : undefined
 }
 
 export const work = (steps: number): void => {
@@ -57,6 +61,7 @@ export const work = (steps: number): void => {
   if (!(left >= 0 && steps >= 0)) refill(steps)
 }
 const refill = (steps: number): void => {
+  if (!running) return // checkExamples' own walk, which has no budget
   if (!(steps >= 0)) left = NaN
   // counted: what it counts, it earns
   while (!(left >= 0)) {
@@ -257,39 +262,80 @@ const oddLimit = (x: any, refuse: number): number => {
   return Number(x)
 }
 
-// A `pattern` is compiled once: the validator meets the same schema node for
-// every item of a list. Keyed by the pattern itself, one map per flag, since
-// building a key would copy the pattern each time. Emptied when it holds 2,000
-// patterns or 2 MB of them, so a stream of schemas can't grow it.
-//
-// Only what compiled is kept, NEVER a failure: a good pattern also throws when
-// the stack is nearly full, and remembering that made it refuse everything until
-// the process ended (the second 1.17.0 review). A failure is charged for instead.
-const PATTERNS: Map<string, RegExp>[] = [new Map(), new Map()]
-let patternsHeld = 0
 /** what a throw costs, in steps: 2 to 8 us on Node, ten times less on Bun */
 export const THROWN = 200
-/** Does the pattern match? `null`: it isn't a valid regular expression. */
+
+// Compiled patterns: the validator meets the same schema node for every item of
+// a list. One map per flag, since building a key would copy the pattern each time.
+interface Compiled {
+  plain: Map<string, RegExp>
+  emoji: Map<string, RegExp>
+  size: number
+}
+const none = (): Compiled => ({ plain: new Map(), emoji: new Map(), size: 0 })
+const hold = (all: Compiled, emoji: boolean, pattern: string, re: RegExp): void => {
+  all.size += 1000 + pattern.length
+  // 2,000 patterns, or 2 MB of them, so a stream of schemas can't grow it
+  if (all.size > 2_000_000) {
+    all.plain.clear()
+    all.emoji.clear()
+    all.size = 1000 + pattern.length
+  }
+  ;(emoji ? all.emoji : all.plain).set(pattern, re)
+}
+// What compiling costs on Node, in steps: 6 us for a short pattern, 0.1 us for a
+// letter, and 50 us for a Unicode property, which is a list of hundreds of
+// ranges. Bun takes a tenth to a half of that. Repeats can cost far more.
+const COMPILED = 250
+const PROPERTY = 2000
+
+// Kept between calls, and only to save time: a call is charged for each pattern
+// it meets, as if nothing had been kept, so what it can afford doesn't depend on
+// the calls before it. Only what compiled is kept, NEVER a failure.
+const PATTERNS = none()
+
+// The engine's own limits, as V8 and JavaScriptCore word them. They throw these
+// as SyntaxErrors, with V8's holding the pattern, so only the end can be trusted.
+const LIMITS = ['stack overflow', 'too large', 'too many nested disjunctions', 'length limits', 'out of memory']
+// Nothing here may be caught: with the stack nearly full, it throws too
+const isWrong = (e: any): boolean => {
+  if (e?.name !== 'SyntaxError') return false
+  const why = String(e.message).slice(-40).toLowerCase() // free: 40 characters
+  return !LIMITS.some((limit) => why.endsWith(limit)) // free: a short, fixed list
+}
+
+/**
+ * Does the pattern match? `null`: it isn't a valid regular expression, and only
+ * that. A pattern that the engine can't compile or run, because it is too large
+ * or the stack is nearly full, ends the whole call as running out of budget
+ * does. Were it only a failure here, a `oneOf` could accept what matches two of
+ * its branches, and each value would compile it again.
+ */
 export const matches = (pattern: unknown, emoji: boolean, v: string): boolean | null => {
   if (pattern instanceof RegExp) pattern = pattern.source
   if (typeof pattern !== 'string') return null
-  const known = PATTERNS[emoji ? 1 : 0]!
-  let re = known.get(pattern)
-  work(((pattern.length + v.length) >>> 4) + (re === undefined ? 100 + pattern.length : 0))
-  try {
+  work((pattern.length + v.length) >>> 4)
+  const which = emoji ? 'emoji' : 'plain'
+  let re = used?.[which].get(pattern)
+  if (re === undefined) {
+    work(COMPILED + 5 * pattern.length)
+    if (emoji) work(PROPERTY * (pattern.split(/\\p/i).length - 1)) // counted: line above
+    re = PATTERNS[which].get(pattern)
     if (re === undefined) {
-      re = new RegExp(pattern, emoji ? 'u' : '') // counted: line above the `try`
-      patternsHeld += 1000 + pattern.length
-      if (patternsHeld > 2_000_000) {
-        PATTERNS[0]!.clear()
-        PATTERNS[1]!.clear()
-        patternsHeld = 1000 + pattern.length
+      try {
+        re = new RegExp(pattern, emoji ? 'u' : '') // counted: above
+      } catch (e) {
+        if (!isWrong(e)) throw OUT
+        work(THROWN + pattern.length) // the message holds the whole pattern
+        return null
       }
-      known.set(pattern, re)
+      hold(PATTERNS, emoji, pattern, re)
     }
-    return re.test(v) // counted: the same, bar a pattern that backtracks (documented)
+    hold((used ??= none()), emoji, pattern, re)
+  }
+  try {
+    return re.test(v) // counted: above, bar a pattern that is slow to compile or backtracks (documented)
   } catch {
-    work(THROWN + pattern.length) // the message holds the whole pattern
-    return null
+    throw OUT // most engines only compile it now
   }
 }

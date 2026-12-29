@@ -44,6 +44,12 @@ before. [What to change](./UPGRADING.md).
 - **`format: 'uri'` refuses a host name of over 253 characters** if it holds
   anything but plain ASCII, or `%` or `xn--`. No real name is that long.
 - **The gates also refuse `type: ''`,** which let `null` in.
+- **A `pattern` that the engine can't compile or run ends the whole call** as
+  running out of budget does. That happens when it is too large, or when the
+  stack is nearly full. It used to count as a mismatch, so a `oneOf` could accept
+  a value that matches two of its branches. A pattern that isn't a valid regular
+  expression still only fails its own branch.
+  - **Before → after:** shorten a pattern of tens of thousands of characters.
 
 ### Added
 
@@ -70,7 +76,8 @@ before. [What to change](./UPGRADING.md).
 
 ### What it doesn't cover
 
-- A `pattern` that backtracks, and a `$predicate` once it runs.
+- A `pattern` that backtracks or is slow to compile, and a `$predicate` once it
+  runs. `(?:a{3}b?){3}` sixty times over (780 characters) takes Node 4 s to compile.
 - On Node, one object with tens of thousands of number keys that a sender chose
   to share a hash: 3 s for 1 MB and about a minute for 7 MB, since 1.11.0. Many
   such objects in one message are stopped (board #6104).
@@ -79,10 +86,11 @@ before. [What to change](./UPGRADING.md).
 
 ### Size and speed
 
-The whole bundle is 13782 B gzipped (+2208 B), `validate` alone is 6169 B
-(+1480 B), and `/infer` is 2158 B (+158 B). Ordinary data takes 0 to 7% longer
-than in 1.16.4 on Node and 3 to 20% longer on Bun, most for lists of small
-objects. A tiny call takes 3 to 5 ns longer.
+The whole bundle is 14091 B gzipped (+2517 B), `validate` alone is 6482 B
+(+1793 B), and `/infer` is 2231 B (+231 B). Compared with 1.16.4, ordinary
+data takes up to 14% longer on Node and 20% on Bun, most for flat lists and small
+objects. A tiny call takes 3 to 15 ns longer, or 30 ns with a `pattern`. Long
+lists with a `pattern` are a third quicker.
 
 ## [1.16.4] — 2026-12-29
 

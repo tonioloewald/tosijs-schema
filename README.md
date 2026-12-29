@@ -136,7 +136,7 @@ z.object({ email: z.string().email(), age: z.number().int().min(0) })
 | Output | Native JSON Schema | Proprietary | Native JSON Schema |
 | JSON Schema spec | Practical subset | N/A (not JSON Schema) | Draft 2020-12 compliant |
 | Syntax | `s.email` | `z.string().email()` | `Type.String({ format: 'email' })` |
-| Bundle | ~13kB (or ~2kB, `/infer` only) | ~14kB | ~64kB |
+| Bundle | ~14kB (or ~2kB, `/infer` only) | ~14kB | ~64kB |
 | Schema objects | Plain JSON (~200B) | Class instances (~3-5KB) | JSON Schema objects |
 | Runtime deps | 0 | 0 | 0 |
 | Performance | About as fast as Zod, or a little faster; sampling is opt-in | O(n) | JIT compiled (~40x faster than ours) |
@@ -190,7 +190,7 @@ This matters for:
 
 ### JSON Schema Coverage
 
-tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~13kB bundle (tree-shakeable — see below) vs spec compliance.
+tosijs-schema implements a **practical subset** of JSON Schema - the features that cover real-world use cases, not the full specification. This is a deliberate tradeoff: ~14kB bundle (tree-shakeable — see below) vs spec compliance.
 
 **Supported:** `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf` (unions), `oneOf` (exactly-one), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `minProperties`, `maxProperties`, `additionalProperties`, `format` (`email`, `uuid`, `uri`, `ipv4`, `date`, `date-time` — RFC 3339, `emoji`), boolean schemas (`true`/`false`), `$predicate` (with a registered evaluator), `default`, `title`, `description`
 
@@ -225,7 +225,7 @@ If you need full JSON Schema Draft 2020-12 compliance and `eval` is acceptable i
 - You have a fixed set of schemas known at startup (compile once, validate millions)
 - You need maximum validation throughput (high-traffic APIs, real-time pipelines)
 - You're building with Fastify or Elysia (native TypeBox support)
-- Bundle size isn't a primary concern (~64kB vs ~13kB)
+- Bundle size isn't a primary concern (~64kB vs ~14kB)
 - Note: JIT mode uses `new Function()`, but interpreted mode (`Value.Check()`) works in CSP environments at ~18x slower
 
 ### When to Use tosijs-schema
@@ -304,7 +304,7 @@ Both check every item, so they take time proportional to the size of the data. `
 ### Work budget
 
 ```typescript
-validate(data, schema, { budget: 1_000_000 }) // mostly 10 to 40 ms, 120 at worst
+validate(data, schema, { budget: 1_000_000 }) // mostly 10 to 40 ms, 300 at worst
 ```
 
 Every call counts its work, and one that runs out **fails**: `validate` answers `false`, `filter` an `Error`, and the reason is `ran out of its work budget`. A step is about one value put to one schema node, mostly 5 to 40 ns.
@@ -312,7 +312,7 @@ Every call counts its work, and one that runs out **fails**: `validate` answers 
 You don't have to set one. The built-in budget is 100 million steps, up to a few seconds, plus 2,000 for each value in the data, so large ordinary data passes. For data or schemas from strangers, set your own: it is a fixed number, whatever the size of the data. `Infinity` is no limit. Anything that isn't a number above 0 fails every call, and `agentContract` throws when you build it.
 
 It can't stop these:
-- **a `pattern` that backtracks**, or a `$predicate` once it runs. For a pattern from a stranger, see [above](#runtime-schema-support).
+- **a `pattern` that backtracks or is slow to compile**, or a `$predicate` once it runs. On Node, some patterns of a few hundred characters take seconds to compile. For a pattern from a stranger, see [above](#runtime-schema-support).
 - **one huge object with number keys chosen to share a hash, on Node:** 3 seconds for 1 MB, about a minute for 7 MB. Limit the size of the messages you accept. A message with many such objects is stopped.
 
 `M.func` and `contractValidator` always use the built-in budget. The gates and `unenforcedKeywords` check the schema itself on one that grows with the schema, and refuse a schema that runs out of it. `inferSchema` and `diff` have none, and `checkExamples` has one for each example: use those three on your own schemas.
@@ -402,15 +402,15 @@ Import only what you use. The package is `sideEffects: false` and each concern i
 
 | You import | Pulls in | gzipped |
 | --- | --- | --- |
-| `inferSchema` (from `tosijs-schema/infer`) | just inference | **~2.1 kB** |
-| `validate` | the validator | ~6.0 kB |
-| `s` (builder) | builder + validator | ~5.9 kB |
-| `filter` | validator + filter | ~7.7 kB |
-| `diff` | validator + schema diff | ~6.3 kB |
-| `agentContract` | validator + contract layer | ~9.0 kB |
-| everything | the whole library | ~13.5 kB |
+| `inferSchema` (from `tosijs-schema/infer`) | just inference | **~2.2 kB** |
+| `validate` | the validator | ~6.3 kB |
+| `s` (builder) | builder + validator | ~6.2 kB |
+| `filter` | validator + filter | ~8.0 kB |
+| `diff` | validator + schema diff | ~6.6 kB |
+| `agentContract` | validator + contract layer | ~9.3 kB |
+| everything | the whole library | ~13.8 kB |
 
-`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~2.1 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 5.9–9.0 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
+`inferSchema` is also published as a self-contained subpath, `tosijs-schema/infer`, so it stays ~2.2 kB even where a bundler can't tree-shake the pre-bundled main entry. The other pieces share the validator core (one module), so importing `validate`, `s`, `filter`, `diff` or `agentContract` all land in the same 6.2–9.3 kB range — you pay for the core once, not per import. Every figure in the table is **measured at build time** and regenerated by `bun run pack`, so it cannot drift from what you actually get.
 
 ## Agent Contracts
 
@@ -652,11 +652,11 @@ All files        |   99.87 |   99.91 |
  src/formats.ts  |  100.00 |  100.00 |
  src/infer.ts    |  100.00 |  100.00 |
  src/monad.ts    |  100.00 |  100.00 |
- src/schema.ts   |   98.98 |   99.28 | 431-437
+ src/schema.ts   |   98.98 |   99.29 | 432-438
  src/sparse.ts   |  100.00 |  100.00 |
 ```
 
-614 tests, 5861 assertions.
+623 tests, 5956 assertions.
 <!-- /coverage:readme -->
 
 ## Licence

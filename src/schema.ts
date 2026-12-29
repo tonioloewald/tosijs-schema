@@ -3,6 +3,7 @@ import {
   RX_EMOJI_ATOM,
   FORMAT_VALIDATORS as FMT,
   ENFORCED_FORMATS,
+  outOfStack,
 } from './formats.js'
 import { FIRST_ASK, heldIndexes } from './sparse.js'
 import { OUT, RAN_OUT, chargeCollisions, close, keysOf, limit, listed, matches, open, ownKeys, THROWN, same, work } from './budget.js'
@@ -602,7 +603,8 @@ const UNREADABLE = Symbol('unreadable')
 const readProp = (o: any, k: string): any => {
   try {
     return o[k]
-  } catch {
+  } catch (e) {
+    if (outOfStack(e)) throw OUT // no answer, rather than a "no" that a `oneOf` would count
     return UNREADABLE
   }
 }
@@ -1589,7 +1591,7 @@ const fitsBoth = (v: any, rest: any, branch: any, fullScan: boolean, trial: Pred
     trial.refused = scope.refused
     return true
   } catch (e) {
-    if (e === OUT) throw e
+    if (e === OUT || outOfStack(e)) throw e
     return false // a malformed branch schema cannot match
   }
 }

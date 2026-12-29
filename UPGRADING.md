@@ -4,7 +4,7 @@ What to change when you move to each release that broke something, newest first.
 
 ## To 1.17.0 (from 1.16.x) — a call that does too much work fails
 
-Most code needs no change. Four things can fail that didn't:
+Most code needs no change. Five things can fail that didn't:
 
 | Case | ≤ 1.16.4 | 1.17.0 | If you hit it |
 | --- | --- | --- | --- |
@@ -12,10 +12,11 @@ Most code needs no change. Four things can fail that didn't:
 | a schema given to `agentContract` or `contractValidator` with a `$predicate` on a node whose union lets `null` in by accident, such as `anyOf: [{ type: 'string' }, {}]` | constructs, and `null` skips the predicate | **refused**, naming the node | add a `type`; or, if `null` is fine, name it: `type: ['string', 'null']`, `null` in the `enum`, or a `{ type: 'null' }` branch |
 | a keyword that holds the wrong kind of thing: `minimum: [5]`, `required: 42`, `format: 5` | read as 5; throws; ignored | **fails** | give the number, the list, or the text. `unenforcedKeywords(schema)` lists them. `minimum: '5'` still works |
 | `format: 'uri'` with a host name of over 253 characters that isn't plain ASCII | passes on Node, and took seconds for a long one | **fails** | nothing: no real host name is that long |
+| a `pattern` too large for the engine to compile, in one branch of a union | only that branch fails | **the whole call fails**: `ran out of its work budget` | shorten the pattern |
 
 A step is about one value put to one schema node, so a list of a million plain rows doesn't come close. What does is a union of a thousand branches tried on hundreds of thousands of strings, or unions nested ten deep over thousands of rows: calls that took several seconds.
 
-**If you take schemas or data from strangers,** set a budget of your own. The built-in one grows with the data and allows up to a few seconds even for a small message: `validate(data, schema, { budget: 1_000_000 })` mostly stops within 10 to 40 ms, and took 120 ms at worst in our tests. See [Work budget](./README.md#work-budget) for what it can't stop.
+**If you take schemas or data from strangers,** set a budget of your own. The built-in one grows with the data and allows up to a few seconds even for a small message: `validate(data, schema, { budget: 1_000_000 })` mostly stops within 10 to 40 ms, and took 300 ms at worst in our tests. See [Work budget](./README.md#work-budget) for what it can't stop.
 
 If you show `onError` messages to people or match on them, `root: ran out of its work budget` is a new one. It can follow an ordinary mismatch.
 

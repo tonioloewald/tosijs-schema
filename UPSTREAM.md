@@ -92,8 +92,9 @@ practices: file, don't fix — never edit the other repo from here).
   needs the owner's OK. `chargeCollisions` in `src/budget.ts` works around it.
 - **Node 20 to 22: `URL.canParse` starts to answer `false` for hosts such as
   `münchen.de`** after a few thousand calls. `new URL` is right. Seen on 20.10.0,
-  20.18.1, 22.22.0 and 22.22.1, not on 18.18.2 or 24.13.0. Not reported, as
-  above. We don't use `canParse` (`src/formats.ts`).
+  20.18.1, 22.22.0 and 22.22.1, not on 18.18.2 or 24.13.0. Reported by somebody
+  else: [nodejs/node#67012](https://github.com/nodejs/node/issues/67012), open
+  since 2026-10-26. We don't use `canParse` (`src/formats.ts`).
 - **V8 ends the process ("RegExpCompiler Allocation failed") when a regular
   expression first runs with the stack nearly full.** Seen on Node 22.22.1. It
   isn't about this library, and nothing here can catch it.

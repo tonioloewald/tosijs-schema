@@ -361,7 +361,7 @@ describe('nothing holds the thread', () => {
 
   test('every format takes time in proportion to the text', () => {
     const PARTS = ['a', '1', '.', ':', '-', '@', '/', '%', ' ', '\t', '1.', 'a.', '-1', '%41', 'xn--a', '\u0300', '\u0315\u0300', '\u4e00', '\u00df', '\u200d', '\ud83d\udc68\u200d', '\ud800']
-    const AROUND = [['', ''], ['http://a', '/'], ['http://', '.com/'], ['http://a:b@', '/'], ['foo://', ''], ['http://a/?', ''], ['a@', '.b'], ['2020-01-01T00:00:00.', 'Z']] as const
+    const AROUND = [['', ''], ['http://a', '/'], ['http://', '.com/'], ['http://a:b@', '/'], ['file://', '/'], ['file://', '@x/'], ['file://a@', '/'], ['foo://', ''], ['http://a/?', ''], ['a@', '.b'], ['2020-01-01T00:00:00.', 'Z']] as const
     for (const [name, fits] of Object.entries(FORMAT_VALIDATORS)) {
       for (const part of PARTS) {
         for (const [before, after] of AROUND) {
@@ -484,7 +484,6 @@ describe('what each kind of work costs', () => {
     for (let v = 2 ** 31; keys.length < n; v++) if ((hashOf(v) & 2047) === 0) keys.push(v)
     return keys
   }
-  let unique = 0 // a pattern is compiled once
   const words = (n: number, value: any = 1) => dict(n, (i) => 'k' + i, () => value)
   const held = () => Object.assign(new Array(4e9), dict(N, (i) => i * 1000, (i) => i))
   const nested = (depth: number): any =>
@@ -513,10 +512,11 @@ describe('what each kind of work costs', () => {
     'an enum of long strings': [9_710, 10_600, check('x'.repeat(16_000), { enum: times(10, (i) => 'x'.repeat(15_999) + i) })],
     'a limit given as text': [9_700, 10_600, check(5, { maximum: '9'.repeat(4 * N) })],
     'a list of types, for null': [9_700, 10_600, check(null, { type: times(N, () => 'null') })],
-    'compiling a pattern': [10_300, 11_200, (budget) => check('x', { type: 'string', pattern: 'x|' + 'y'.repeat(N) + unique++ })(budget)],
-    'patterns that are not': [299_000, 327_000, check(times(1000, () => 'x'), { items: { anyOf: [{ type: 'string', pattern: '(' }, any] } })],
+    'compiling a pattern': [49_300, 53_900, check('x', { type: 'string', pattern: 'x|' + 'y'.repeat(N) })],
+    'compiling Unicode properties': [394_000, 430_000, check('x', { type: 'string', format: 'emoji', pattern: '\\p{L}|\\P{L}|'.repeat(100) + 'x' })],
+    'patterns that are not': [449_000, 490_000, check(times(1000, () => 'x'), { items: { anyOf: [{ type: 'string', pattern: '(' }, any] } })],
     'URLs that are not': [210_000, 230_000, check(times(1000, () => 'nope'), { items: { anyOf: [{ type: 'string', format: 'uri' }, any] } })],
-    'a long pattern, compiled before': [97_100, 106_000, check(times(100, () => 'x'), { items: { type: 'string', pattern: 'x|' + 'y'.repeat(16_000) } })],
+    'a long pattern, many times': [174_000, 191_000, check(times(100, () => 'x'), { items: { type: 'string', pattern: 'x|' + 'y'.repeat(16_000) } })],
     'a format, many times': [106_000, 116_000, check(times(N, () => 'a@b.co'), { items: { type: 'string', format: 'email' } })],
     'a tuple, in filter': [19_400, 21_200, strip(times(N, () => 1), { items: times(N, () => any) })],
     'branches refused by what is beside them': [19_400, 21_200, strip({}, { const: 1, anyOf: times(N, () => true) })],

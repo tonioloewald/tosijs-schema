@@ -86,15 +86,19 @@ var isFullDate = (v) => {
 };
 var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 var rxEmoji;
-var RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|file:[/\\]{2})([^/\\?#]*)/i;
+var RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|(file):[/\\]{2})([^/\\?#]*)/i;
 var canHoldName = (v) => {
   if (v.length <= 253)
     return true;
-  const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ""))?.[1];
+  const [, file, authority] = RX_HOST.exec(v.replace(/[\t\n\r]/g, "")) ?? [];
   if (!authority)
     return true;
-  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+  const host = file ? authority : authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
   return host.length <= 253 || !/[^\0-\x7f]|%|xn--/i.test(host);
+};
+var outOfStack = (e) => {
+  const why = e?.message;
+  return typeof why === "string" && (why.includes("call stack") || why.includes("recursion"));
 };
 var FORMAT_VALIDATORS = {
   __proto__: null,
@@ -114,7 +118,9 @@ var FORMAT_VALIDATORS = {
     try {
       new URL(v);
       return true;
-    } catch {
+    } catch (e) {
+      if (outOfStack(e))
+        throw e;
       return false;
     }
   },
@@ -174,12 +180,14 @@ var left = Infinity;
 var source = FIXED;
 var counter;
 var running = false;
+var used;
 var open = (data, budget) => {
-  const outer = running ? { left, source, counter } : undefined;
+  const outer = running ? { left, source, counter, used } : undefined;
   running = true;
   left = budget ?? BASE;
   source = budget == null ? data : FIXED;
   counter = undefined;
+  used = undefined;
   return outer;
 };
 var close = (outer) => {
@@ -187,6 +195,7 @@ var close = (outer) => {
   left = outer ? outer.left : Infinity;
   source = outer ? outer.source : FIXED;
   counter = outer ? outer.counter : undefined;
+  used = outer ? outer.used : undefined;
 };
 var work = (steps) => {
   left -= steps;
@@ -194,6 +203,8 @@ var work = (steps) => {
     refill(steps);
 };
 var refill = (steps) => {
+  if (!running)
+    return;
   if (!(steps >= 0))
     left = NaN;
   while (!(left >= 0)) {
@@ -352,32 +363,57 @@ var oddLimit = (x, refuse) => {
     return refuse;
   return Number(x);
 };
-var PATTERNS = [new Map, new Map];
-var patternsHeld = 0;
 var THROWN = 200;
+var none = () => ({ plain: new Map, emoji: new Map, size: 0 });
+var hold = (all, emoji, pattern, re) => {
+  all.size += 1000 + pattern.length;
+  if (all.size > 2000000) {
+    all.plain.clear();
+    all.emoji.clear();
+    all.size = 1000 + pattern.length;
+  }
+  (emoji ? all.emoji : all.plain).set(pattern, re);
+};
+var COMPILED = 250;
+var PROPERTY = 2000;
+var PATTERNS = none();
+var LIMITS = ["stack overflow", "too large", "too many nested disjunctions", "length limits", "out of memory"];
+var isWrong = (e) => {
+  if (e?.name !== "SyntaxError")
+    return false;
+  const why = String(e.message).slice(-40).toLowerCase();
+  return !LIMITS.some((limit) => why.endsWith(limit));
+};
 var matches = (pattern, emoji, v) => {
   if (pattern instanceof RegExp)
     pattern = pattern.source;
   if (typeof pattern !== "string")
     return null;
-  const known = PATTERNS[emoji ? 1 : 0];
-  let re = known.get(pattern);
-  work((pattern.length + v.length >>> 4) + (re === undefined ? 100 + pattern.length : 0));
-  try {
+  work(pattern.length + v.length >>> 4);
+  const which = emoji ? "emoji" : "plain";
+  let re = used?.[which].get(pattern);
+  if (re === undefined) {
+    work(COMPILED + 5 * pattern.length);
+    if (emoji)
+      work(PROPERTY * (pattern.split(/\\p/i).length - 1));
+    re = PATTERNS[which].get(pattern);
     if (re === undefined) {
-      re = new RegExp(pattern, emoji ? "u" : "");
-      patternsHeld += 1000 + pattern.length;
-      if (patternsHeld > 2000000) {
-        PATTERNS[0].clear();
-        PATTERNS[1].clear();
-        patternsHeld = 1000 + pattern.length;
+      try {
+        re = new RegExp(pattern, emoji ? "u" : "");
+      } catch (e) {
+        if (!isWrong(e))
+          throw OUT;
+        work(THROWN + pattern.length);
+        return null;
       }
-      known.set(pattern, re);
+      hold(PATTERNS, emoji, pattern, re);
     }
+    hold(used ??= none(), emoji, pattern, re);
+  }
+  try {
     return re.test(v);
   } catch {
-    work(THROWN + pattern.length);
-    return null;
+    throw OUT;
   }
 };
 
@@ -624,7 +660,9 @@ var UNREADABLE = Symbol("unreadable");
 var readProp = (o, k) => {
   try {
     return o[k];
-  } catch {
+  } catch (e) {
+    if (outOfStack(e))
+      throw OUT;
     return UNREADABLE;
   }
 };
@@ -1279,7 +1317,7 @@ var fitsBoth = (v, rest, branch, fullScan, trial) => {
     trial.refused = scope.refused;
     return true;
   } catch (e) {
-    if (e === OUT)
+    if (e === OUT || outOfStack(e))
       throw e;
     return false;
   }

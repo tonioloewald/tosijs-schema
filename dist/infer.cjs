@@ -59,15 +59,19 @@ var isFullDate = (v) => {
 };
 var RX_DATE_TIME = /^(\d{4}-\d{2}-\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2}))$/;
 var rxEmoji;
-var RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|file:[/\\]{2})([^/\\?#]*)/i;
+var RX_HOST = /^[\0- ]*(?:(?:https?|wss?|ftp):[/\\]*|(file):[/\\]{2})([^/\\?#]*)/i;
 var canHoldName = (v) => {
   if (v.length <= 253)
     return true;
-  const authority = RX_HOST.exec(v.replace(/[\t\n\r]/g, ""))?.[1];
+  const [, file, authority] = RX_HOST.exec(v.replace(/[\t\n\r]/g, "")) ?? [];
   if (!authority)
     return true;
-  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+  const host = file ? authority : authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
   return host.length <= 253 || !/[^\0-\x7f]|%|xn--/i.test(host);
+};
+var outOfStack = (e) => {
+  const why = e?.message;
+  return typeof why === "string" && (why.includes("call stack") || why.includes("recursion"));
 };
 var FORMAT_VALIDATORS = {
   __proto__: null,
@@ -87,7 +91,9 @@ var FORMAT_VALIDATORS = {
     try {
       new URL(v);
       return true;
-    } catch {
+    } catch (e) {
+      if (outOfStack(e))
+        throw e;
       return false;
     }
   },
