@@ -6,7 +6,7 @@
  * shared `./formats` (the format predicates it shares with the validator, so a
  * sniffed format can never reject its own sample). It never imports the
  * builder/validator/contract, so `import { inferSchema } from 'tosijs-schema'`
- * (or the `tosijs-schema/infer` subpath) stays ~1.7kB.
+ * (or the `tosijs-schema/infer` subpath) stays ~1.9kB.
  */
 import type { JSONSchema } from './schema.js'
 import { FORMAT_VALIDATORS } from './formats.js'
@@ -62,32 +62,36 @@ const scalarType = (v: unknown): string => {
   return typeof v // 'string' | 'boolean'
 }
 
-/**
- * Stable-sorted unique list — output must be byte-identical for equal input.
- * Not a Set: Node's takes quadratic time over some ordinary key names, such as
- * ids that are multiples of 65,536 (board #6061).
- */
-const uniqSorted = (xs: string[]): string[] => {
-  const seen = Object.create(null)
-  for (const x of xs) seen[x] = true
-  return Object.keys(seen).sort()
+const hasHole = (a: unknown[]): boolean => {
+  for (let i = 0; i < a.length; i++) if (a[i] === undefined && !(i in a)) return true
+  return false
 }
 
 /**
- * Add an array's items to `into`. Blanks (holes, and `undefined` items) are all
- * alike to a schema, so one stands for the rest. An array can claim 4 billion
- * items and hold none, so a very long one is read by its keys, not by counting.
+ * Add an array's items to `into`, one `undefined` standing for all its blanks,
+ * which are alike to a schema. An array can claim 4 billion items and hold
+ * none, so after a million blanks the rest is read by key instead, but only if
+ * 100 random looks find nothing: listing the keys of a fuller array takes far
+ * longer than counting, and enough memory to end the process.
  */
-const LONG = 10_000_000
-function addItems(from: any[], into: unknown[]): void {
+function addItems(from: unknown[], into: unknown[]): void {
   const { length } = from
-  const items =
-    length > LONG
-      ? Object.keys(from).filter((k) => +k < length && String(+k >>> 0) === k).map((k) => from[+k])
-      : from
-  const before = into.length
-  for (const v of items) if (v !== undefined) into.push(v)
-  if (into.length - before < length) into.push(undefined)
+  let blanks = 0
+  for (let i = 0, ask = 1e6; i < length; i++) {
+    if (from[i] !== undefined) into.push(from[i])
+    else if (++blanks === ask) {
+      ask *= 2
+      let looks = 100
+      while (looks && !(i + Math.floor(Math.random() * (length - i)) in from)) looks--
+      if (looks) continue
+      for (const k of Object.getOwnPropertyNames(from)) {
+        const at = +k
+        if (at > i && at < length && String(at >>> 0) === k) into.push(from[at])
+      }
+      break
+    }
+  }
+  if (blanks) into.push(undefined)
 }
 
 /**
@@ -136,7 +140,9 @@ function unify(values: unknown[], opts: InferOptions, path: string): JSONSchema 
 
 /** a scalar-only union: `type` (single or array) plus opt-in enum/format */
 function scalarSchema(scalars: unknown[], opts: InferOptions): JSONSchema {
-  const types = uniqSorted(scalars.map(scalarType))
+  const seen = new Set<string>()
+  for (const v of scalars) seen.add(scalarType(v))
+  const types = Array.from(seen).sort()
   const schema: JSONSchema = {}
   if (types.length === 1) schema.type = types[0]
   else if (types.length > 1) schema.type = types
@@ -150,7 +156,7 @@ function withNull(schema: JSONSchema, hasNull: boolean): JSONSchema {
   if (!hasNull) return schema
   if (schema.type !== undefined) {
     const arr = Array.isArray(schema.type) ? schema.type : [schema.type]
-    if (!arr.includes('null')) schema.type = uniqSorted([...arr, 'null'])
+    if (!arr.includes('null')) schema.type = [...arr, 'null'].sort()
   }
   // an enum folds null into itself too, else the null value fails its own enum
   if (Array.isArray(schema.enum) && !schema.enum.includes(null)) {
@@ -165,8 +171,12 @@ function unifyObjects(
   path: string
 ): JSONSchema {
   // union of keys, sorted so output is deterministic regardless of the
-  // per-row key order the sample happened to have
-  const keys = uniqSorted(objs.flatMap((o) => Object.keys(o)))
+  // per-row key order the sample happened to have. Not a Set: Node's takes
+  // quadratic time over some ordinary names, such as ids that are multiples of
+  // 65,536 (board #6061).
+  const names = Object.create(null)
+  for (const o of objs) for (const k of Object.keys(o)) names[k] = true
+  const keys = Object.keys(names).sort()
   const properties: [string, JSONSchema][] = []
   const required: string[] = []
   for (const k of keys) {
@@ -200,7 +210,7 @@ function unifyArrayValues(
   path: string
 ): JSONSchema {
   const total = arrays.reduce((n, a) => n + a.length, 0)
-  const items: unknown[] = []
+  let items: unknown[] = []
   if (opts.sampleSize !== undefined && total > opts.sampleSize) {
     // bound the copy to sampleSize — don't flatten a huge array just to
     // slice it away (total is counted from lengths, no copy)
@@ -213,7 +223,8 @@ function unifyArrayValues(
     }
     opts.onTruncate?.({ path: path || '(root)', sampled: items.length, total })
   } else {
-    for (const a of arrays) addItems(a, items)
+    if (arrays.some(hasHole)) for (const a of arrays) addItems(a, items)
+    else items = arrays.flat()
   }
   if (items.length === 0) return { type: 'array' }
   return { type: 'array', items: unify(items, opts, `${path}[]`) }
@@ -232,9 +243,11 @@ function enumFor(
   if (!numeric && !stringy) return null
   const cfg =
     opts.enums === true ? ENUM_DEFAULTS : { ...ENUM_DEFAULTS, ...opts.enums }
-  const distinct = Array.from(new Set(nonNull))
+  const seen = new Set<unknown>()
+  for (const v of nonNull) if (seen.add(v).size > cfg.maxDistinct) return null
+  const distinct = Array.from(seen)
   const coverage = 1 - distinct.length / nonNull.length
-  if (distinct.length > cfg.maxDistinct || coverage < cfg.minCoverage) return null
+  if (coverage < cfg.minCoverage) return null
   return numeric
     ? (distinct as number[]).slice().sort((a, b) => a - b)
     : (distinct as string[]).slice().sort()

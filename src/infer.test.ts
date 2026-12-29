@@ -244,9 +244,41 @@ describe('inferSchema — structure and requirements', () => {
     long[7] = 1
     long[4294967294] = 'last'
     long.name = 'not an item'
+    // nor are these: a last index is one less than the length, and written plainly
+    for (const k of ['4294967295', '5000000.5', '08000000', '9e6']) long[k] = {}
     const start = performance.now()
     expect((inferSchema(long) as any).items).toEqual({ type: ['integer', 'null', 'string'] })
     expect(performance.now() - start).toBeLessThan(2000) // counting takes 40 s
+  })
+
+  test('an array is listed by key only when it is nearly empty', () => {
+    // listing took 15 s and gigabytes for 17 million full places
+    const list = Object.getOwnPropertyNames
+    let listings = 0
+    Object.getOwnPropertyNames = (o: any) => (Array.isArray(o) && listings++, list(o))
+    try {
+      const full = new Array(10_000_001).fill(1)
+      expect((inferSchema(full) as any).items).toEqual({ type: 'integer' })
+      const half: any = new Array(3_000_000)
+      for (let i = 0; i < half.length; i += 2) half[i] = 1
+      expect((inferSchema(half) as any).items).toEqual({ type: ['integer', 'null'] })
+      expect(listings).toBe(0)
+      const empty: any = new Array(3_000_000)
+      Object.defineProperty(empty, 2_999_999, { value: 'hidden', enumerable: false })
+      expect((inferSchema(empty) as any).items).toEqual({ type: ['null', 'string'] })
+      expect(listings).toBe(1)
+    } finally {
+      Object.getOwnPropertyNames = list
+    }
+  })
+
+  test("an array's own iterator is not asked", () => {
+    class Pairs extends Array {
+      override [Symbol.iterator](): any { return this.entries() }
+    }
+    for (const sample of [Pairs.from({ length: 2 }, () => 1), Object.assign(new Pairs(3), { 1: 1 })]) {
+      expect(accepts(sample)).toBeTrue()
+    }
   })
 
   test("a key named '__proto__' is described like any other", () => {

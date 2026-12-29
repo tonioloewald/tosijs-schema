@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [1.16.4] — 2026-12-29
 
 Three fixes to `inferSchema`. For a sample with no blanks (holes or `undefined`),
-the schema it gives is exactly the same.
+the schema it gives is exactly the same, and it takes a little less memory.
 
 ### Fixed
 
@@ -19,14 +19,15 @@ the schema it gives is exactly the same.
   hold either one; data in memory can.
 - **A nearly empty array that claims billions of items no longer holds it up.**
   Structured clone can send one in a few bytes, and it took 40 seconds. It now
-  takes under a millisecond.
+  takes about 10 ms.
 - **On Node, it took quadratic time over keys that are multiples of 65,536**
-  (board #6061): 20,000 such ids took 0.45 s, and now take 13 ms.
+  (board #6061): 20,000 such ids took 0.45 s, and now take 13 ms. So did
+  `{ enums: true }` over strings like that.
 
 ### Size
 
-The `tosijs-schema/infer` subpath is 1790 B gzipped (+129 B), and the whole
-bundle is 11522 B (+124 B).
+The `tosijs-schema/infer` subpath is 1925 B gzipped (+264 B), and the whole
+bundle is 11607 B (+209 B).
 
 ## [1.16.3] — 2026-12-29
 

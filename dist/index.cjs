@@ -1702,21 +1702,34 @@ var scalarType = (v) => {
     return Number.isInteger(v) ? "integer" : "number";
   return typeof v;
 };
-var uniqSorted = (xs) => {
-  const seen = Object.create(null);
-  for (const x of xs)
-    seen[x] = true;
-  return Object.keys(seen).sort();
+var hasHole = (a) => {
+  for (let i = 0;i < a.length; i++)
+    if (a[i] === undefined && !(i in a))
+      return true;
+  return false;
 };
-var LONG = 1e7;
 function addItems(from, into) {
   const { length } = from;
-  const items = length > LONG ? Object.keys(from).filter((k) => +k < length && String(+k >>> 0) === k).map((k) => from[+k]) : from;
-  const before = into.length;
-  for (const v of items)
-    if (v !== undefined)
-      into.push(v);
-  if (into.length - before < length)
+  let blanks = 0;
+  for (let i = 0, ask = 1e6;i < length; i++) {
+    if (from[i] !== undefined)
+      into.push(from[i]);
+    else if (++blanks === ask) {
+      ask *= 2;
+      let looks = 100;
+      while (looks && !(i + Math.floor(Math.random() * (length - i)) in from))
+        looks--;
+      if (looks)
+        continue;
+      for (const k of Object.getOwnPropertyNames(from)) {
+        const at = +k;
+        if (at > i && at < length && String(at >>> 0) === k)
+          into.push(from[at]);
+      }
+      break;
+    }
+  }
+  if (blanks)
     into.push(undefined);
 }
 function unify(values, opts, path) {
@@ -1742,7 +1755,10 @@ function unify(values, opts, path) {
   return { anyOf: branches };
 }
 function scalarSchema(scalars, opts) {
-  const types = uniqSorted(scalars.map(scalarType));
+  const seen = new Set;
+  for (const v of scalars)
+    seen.add(scalarType(v));
+  const types = Array.from(seen).sort();
   const schema = {};
   if (types.length === 1)
     schema.type = types[0];
@@ -1761,7 +1777,7 @@ function withNull(schema, hasNull) {
   if (schema.type !== undefined) {
     const arr = Array.isArray(schema.type) ? schema.type : [schema.type];
     if (!arr.includes("null"))
-      schema.type = uniqSorted([...arr, "null"]);
+      schema.type = [...arr, "null"].sort();
   }
   if (Array.isArray(schema.enum) && !schema.enum.includes(null)) {
     schema.enum = [...schema.enum, null];
@@ -1769,7 +1785,11 @@ function withNull(schema, hasNull) {
   return schema;
 }
 function unifyObjects(objs, opts, path) {
-  const keys = uniqSorted(objs.flatMap((o) => Object.keys(o)));
+  const names = Object.create(null);
+  for (const o of objs)
+    for (const k of Object.keys(o))
+      names[k] = true;
+  const keys = Object.keys(names).sort();
   const properties = [];
   const required = [];
   for (const k of keys) {
@@ -1790,7 +1810,7 @@ function unifyObjects(objs, opts, path) {
 }
 function unifyArrayValues(arrays, opts, path) {
   const total = arrays.reduce((n, a) => n + a.length, 0);
-  const items = [];
+  let items = [];
   if (opts.sampleSize !== undefined && total > opts.sampleSize) {
     for (const a of arrays) {
       for (const el of a) {
@@ -1803,8 +1823,11 @@ function unifyArrayValues(arrays, opts, path) {
     }
     opts.onTruncate?.({ path: path || "(root)", sampled: items.length, total });
   } else {
-    for (const a of arrays)
-      addItems(a, items);
+    if (arrays.some(hasHole))
+      for (const a of arrays)
+        addItems(a, items);
+    else
+      items = arrays.flat();
   }
   if (items.length === 0)
     return { type: "array" };
@@ -1818,9 +1841,13 @@ function enumFor(nonNull, types, opts) {
   if (!numeric && !stringy)
     return null;
   const cfg = opts.enums === true ? ENUM_DEFAULTS : { ...ENUM_DEFAULTS, ...opts.enums };
-  const distinct = Array.from(new Set(nonNull));
+  const seen = new Set;
+  for (const v of nonNull)
+    if (seen.add(v).size > cfg.maxDistinct)
+      return null;
+  const distinct = Array.from(seen);
   const coverage = 1 - distinct.length / nonNull.length;
-  if (distinct.length > cfg.maxDistinct || coverage < cfg.minCoverage)
+  if (coverage < cfg.minCoverage)
     return null;
   return numeric ? distinct.slice().sort((a, b) => a - b) : distinct.slice().sort();
 }
