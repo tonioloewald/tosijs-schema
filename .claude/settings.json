@@ -19,6 +19,47 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v virta >/dev/null 2>&1 && virta brief --stop || true"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v virta >/dev/null 2>&1 || exit 0; exec virta watch",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v virta >/dev/null 2>&1 && virta watch --tool || true"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v virta >/dev/null 2>&1 && virta guard || true"
+          }
+        ]
+      }
     ]
   }
 }
