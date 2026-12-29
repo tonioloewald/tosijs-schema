@@ -36,7 +36,8 @@ before. [What to change](./UPGRADING.md).
   - `agentContract` lets it by since 1.5.0, `contractValidator` since 1.15.0.
 - **A keyword that holds the wrong kind of thing refuses the value.**
   `minimum: [5]` used to be read as 5, for every value and at a cost that grew
-  with the list; `required: 42` threw; `format: 5` was ignored. Now `validate`
+  with the list, and `pattern: ['a']` as `a`; `required: 42` threw; `format: 5` was
+  ignored. Now `validate`
   answers `false` for all of them, and `filter` an `Error`. A limit given as
   text (`minimum: '5'`) still counts as its number.
   - **Before → after:** give the number, the list of names, or the text.

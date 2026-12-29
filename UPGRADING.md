@@ -10,7 +10,7 @@ Most code needs no change. Five things can fail that didn't:
 | --- | --- | --- | --- |
 | `validate` or `filter` doing more than 100 million steps, plus 2,000 for each value in the data | runs until done, however long | **fails**: `ran out of its work budget` | simplify the schema, or pass `{ budget: Infinity }` for a schema and data you trust. `M.func` and `contractValidator` take no budget: simplify, or call `validate` yourself |
 | a schema given to `agentContract` or `contractValidator` with a `$predicate` on a node whose union lets `null` in by accident, such as `anyOf: [{ type: 'string' }, {}]` | constructs, and `null` skips the predicate | **refused**, naming the node | add a `type`; or, if `null` is fine, name it: `type: ['string', 'null']`, `null` in the `enum`, or a `{ type: 'null' }` branch |
-| a keyword that holds the wrong kind of thing: `minimum: [5]`, `required: 42`, `format: 5` | read as 5; throws; ignored | **fails** | give the number, the list, or the text. `unenforcedKeywords(schema)` lists them. `minimum: '5'` still works |
+| a keyword that holds the wrong kind of thing: `minimum: [5]`, `pattern: ['a']`, `required: 42`, `format: 5` | read as 5; read as `a`; throws; ignored | **fails** | give the number, the list, or the text. `unenforcedKeywords(schema)` lists them. `minimum: '5'` still works |
 | `format: 'uri'` with a host name of over 253 characters that isn't plain ASCII | passes on Node, and took seconds for a long one | **fails** | nothing: no real host name is that long |
 | a `pattern` too large for the engine to compile, in one branch of a union | only that branch fails | **the whole call fails**: `ran out of its work budget` | shorten the pattern |
 
